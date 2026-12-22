@@ -266,6 +266,19 @@ func loadConfig(filename string) error {
 		return fmt.Errorf("failed to parse config JSON: %v", err)
 	}
 
+	if config.ThreadCount <= 0 {
+		config.ThreadCount = 10
+	}
+	if config.PacketSize <= 0 {
+		config.PacketSize = 1024
+	}
+	if config.MaxSubnetThreads <= 0 {
+		config.MaxSubnetThreads = 20
+	}
+	if config.ScanTimeout <= 0 {
+		config.ScanTimeout = 1000
+	}
+
 	if len(config.ProxyList) > 0 {
 		proxyMutex.Lock()
 		proxyList = make([]Proxy, len(config.ProxyList))
@@ -313,6 +326,11 @@ func showStats() {
 	statsMutex.Lock()
 	defer statsMutex.Unlock()
 
+	if attackStats.StartTime.IsZero() {
+		info("No test has been run yet.")
+		return
+	}
+
 	fmt.Println("\n" + strings.Repeat("=", 50))
 	printColor(colorCyan, "📊 Attack Statistics\n")
 	fmt.Printf("Packets Sent: %d\n", attackStats.PacketsSent)
@@ -358,8 +376,12 @@ func udpPlainFlood(ip string, port int, duration int, packetSize int) {
 		errorMsg(fmt.Sprintf("Scope Guard blocked %s: %s", ip, reason))
 		return
 	}
-	addr := fmt.Sprintf("%s:%d", ip, port)
-	udpAddr, _ := net.ResolveUDPAddr("udp", addr)
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
+	udpAddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		errorMsg(fmt.Sprintf("Invalid UDP target %s: %v", addr, err))
+		return
+	}
 	conn, err := net.DialUDP("udp", nil, udpAddr)
 	if err != nil {
 		errorMsg(fmt.Sprintf("UDP connection failed: %v", err))
@@ -417,8 +439,12 @@ func udpRandomFlood(ip string, port int, duration int, packetSize int) {
 		errorMsg(fmt.Sprintf("Scope Guard blocked %s: %s", ip, reason))
 		return
 	}
-	addr := fmt.Sprintf("%s:%d", ip, port)
-	udpAddr, _ := net.ResolveUDPAddr("udp", addr)
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
+	udpAddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		errorMsg(fmt.Sprintf("Invalid UDP target %s: %v", addr, err))
+		return
+	}
 	conn, err := net.DialUDP("udp", nil, udpAddr)
 	if err != nil {
 		errorMsg(fmt.Sprintf("UDP connection failed: %v", err))
@@ -1100,7 +1126,7 @@ func CheckActiveHosts(ips []string, port int, timeout int) []string {
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
 
-			conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", ip, port),
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)),
 				time.Duration(timeout)*time.Millisecond)
 			if err == nil {
 				conn.Close()
@@ -1153,6 +1179,9 @@ func SubnetAttack(cidr string, port int, duration int, packetSize int,
 	addResult(fmt.Sprintf("Attacking %d active hosts in %s", len(activeHosts), cidr))
 
 	// Start attack with thread control
+	if maxThreads <= 0 {
+		maxThreads = 1
+	}
 	var wg sync.WaitGroup
 	semaphore := make(chan struct{}, maxThreads)
 	var attackCount int64 = 0
@@ -1300,30 +1329,46 @@ func showEthicalGuidelines() {
 
 // Network diagnostics
 func networkDiagnostics(target string) {
+	host := extractHost(target)
+	if host == "" {
+		errorMsg("Invalid target for network diagnostics")
+		return
+	}
 	info("Running network diagnostics...")
-	addResult(fmt.Sprintf("Network diagnostics started for: %s", target))
+	addResult(fmt.Sprintf("Network diagnostics started for: %s", host))
 
-	if Exists("/usr/bin/ping") || Exists("/bin/ping") {
-		output, err := Shellout(fmt.Sprintf("ping -c 4 %s", target))
+	if pingPath, err := exec.LookPath("ping"); err == nil {
+		args := []string{"-c", "4", host}
+		if runtime.GOOS == "windows" {
+			args = []string{"-n", "4", host}
+		}
+		cmd := exec.Command(pingPath, args...)
+		out, err := cmd.CombinedOutput()
 		if err != nil {
-			warning(fmt.Sprintf("Ping result: %s", err))
+			warning(fmt.Sprintf("Ping result: %v\n%s", err, strings.TrimSpace(string(out))))
 		} else {
 			success("Ping completed:")
-			fmt.Println(output)
-			addResult(fmt.Sprintf("Ping completed for: %s", target))
+			fmt.Println(string(out))
+			addResult(fmt.Sprintf("Ping completed for: %s", host))
 		}
 	} else {
 		warning("ping command not found")
 	}
 
-	if Exists("/usr/bin/traceroute") || Exists("/bin/traceroute") {
-		info("Running traceroute...")
-		go func() {
-			err := ShelloutLive(fmt.Sprintf("traceroute %s", target))
-			if err != nil {
-				errorMsg(fmt.Sprintf("Traceroute error: %v", err))
-			}
-		}()
+	traceBin := "traceroute"
+	if runtime.GOOS == "windows" {
+		traceBin = "tracert"
+	}
+	if tracePath, err := exec.LookPath(traceBin); err == nil {
+		info("Running " + traceBin + "...")
+		cmd := exec.Command(tracePath, host)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			errorMsg(fmt.Sprintf("Traceroute error: %v", err))
+		}
+	} else {
+		warning(traceBin + " command not found")
 	}
 }
 

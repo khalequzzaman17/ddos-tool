@@ -235,7 +235,11 @@ func applyHTTPProfile(req *http.Request, profile string, customUA string, seq in
 
 	var chosen AgentEntry
 	if strings.EqualFold(config.AgentOrder, "round-robin") {
-		chosen = pool[seq%len(pool)]
+		idx := seq % len(pool)
+		if idx < 0 {
+			idx = -idx
+		}
+		chosen = pool[idx]
 	} else {
 		chosen = pool[randomIndex(len(pool))]
 	}

@@ -126,7 +126,8 @@ func exportReport(filename string) error {
 			sb.WriteString("## Open Ports\n\n")
 			sb.WriteString("| Target | Port | Service | Banner |\n| --- | --- | --- | --- |\n")
 			for _, ps := range report.PortScans {
-				sb.WriteString(fmt.Sprintf("| %s | %d | %s | %s |\n", ps.Target, ps.Port, ps.Service, ps.Banner))
+				escapedBanner := strings.ReplaceAll(ps.Banner, "|", "\\|")
+				sb.WriteString(fmt.Sprintf("| %s | %d | %s | %s |\n", ps.Target, ps.Port, ps.Service, escapedBanner))
 			}
 			sb.WriteString("\n")
 		}

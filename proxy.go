@@ -215,39 +215,52 @@ func testProxy(proxy Proxy) bool {
 
 // validateAllProxies tests all loaded proxies concurrently.
 func validateAllProxies() {
-	info("Validating all proxies...")
+	proxyMutex.Lock()
+	if len(proxyList) == 0 {
+		proxyMutex.Unlock()
+		warning("No proxies loaded to validate.")
+		return
+	}
+	snapshot := make([]Proxy, len(proxyList))
+	copy(snapshot, proxyList)
+	proxyMutex.Unlock()
 
+	info(fmt.Sprintf("Validating %d proxies...", len(snapshot)))
+
+	results := make([]bool, len(snapshot))
+	checkedAt := make([]time.Time, len(snapshot))
 	var wg sync.WaitGroup
 	var validCount int32 = 0
 
-	proxyMutex.Lock()
-	n := len(proxyList)
-	proxyMutex.Unlock()
-
-	for i := 0; i < n; i++ {
+	for i := range snapshot {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			proxyMutex.Lock()
-			p := proxyList[idx]
-			proxyMutex.Unlock()
-
-			ok := testProxy(p)
-			proxyMutex.Lock()
-			proxyList[idx].Working = ok
-			proxyList[idx].LastTest = time.Now()
+			ok := testProxy(snapshot[idx])
+			results[idx] = ok
+			checkedAt[idx] = time.Now()
 			if ok {
-				proxyList[idx].FailCount = 0
 				atomic.AddInt32(&validCount, 1)
 			}
-			proxyMutex.Unlock()
 		}(i)
 	}
 
 	wg.Wait()
 
-	success(fmt.Sprintf("%d/%d proxies are working", validCount, n))
-	addResult(fmt.Sprintf("Proxy validation: %d/%d working", validCount, n))
+	proxyMutex.Lock()
+	for i := range snapshot {
+		if i < len(proxyList) && proxyList[i].Address == snapshot[i].Address {
+			proxyList[i].Working = results[i]
+			proxyList[i].LastTest = checkedAt[i]
+			if results[i] {
+				proxyList[i].FailCount = 0
+			}
+		}
+	}
+	proxyMutex.Unlock()
+
+	success(fmt.Sprintf("%d/%d proxies are working", validCount, len(snapshot)))
+	addResult(fmt.Sprintf("Proxy validation: %d/%d working", validCount, len(snapshot)))
 }
 
 // parseProxyLine parses a single proxy line in formats:
@@ -402,9 +415,10 @@ func loadProxiesFromFile(filename string) error {
 	proxyMutex.Lock()
 	proxyList = append(proxyList, loaded...)
 	useProxy = true
+	total := len(proxyList)
 	proxyMutex.Unlock()
 
-	success(fmt.Sprintf("Loaded %d proxies from '%s' (total: %d)", len(loaded), filename, len(proxyList)))
+	success(fmt.Sprintf("Loaded %d proxies from '%s' (total: %d)", len(loaded), filename, total))
 	return nil
 }
 
