@@ -1,10 +1,10 @@
 # ddos-tool
 
-> **Go-based network traffic testing and security research tool for authorized environments.**
+> **Go-based network traffic testing, diagnostics, and security research utility for authorized environments.**
 
-`ddos-tool` is an interactive command-line network traffic-testing utility written in Go.
+`ddos-tool` is an interactive and scriptable command-line network testing utility written in Go.
 
-It provides multiple TCP, UDP, and HTTP traffic-generation methods, configurable concurrency, proxy management, multi-target testing, **subnet-based testing**, traffic statistics, result logging, network diagnostics, and system information.
+It provides TCP, UDP, HTTP, **HTTP/2 multiplexed**, **WebSocket**, and **DNS** traffic-generation methods, **weighted HTTP scenario & burst/spike load profiles**, **non-interactive CLI automation**, **Authorized Scope Guard**, **HTTP browser & bot User-Agent profiles**, **concurrent port scanning & banner grabbing**, **extended network diagnostics & Cloudflare origin audit**, **rate limiting & ramp-up**, **live latency/status metrics**, **multi-format report export & diffing**, proxy management, and **subnet-based testing**.
 
 The project is intended only for **authorized penetration testing, security research, network performance testing, education, and controlled laboratory environments**.
 
@@ -18,261 +18,206 @@ The project is intended only for **authorized penetration testing, security rese
 
 ### Traffic Testing
 
-The tool currently supports:
+* **UDP testing**: plain payload (`udp`), random payload (`udp-random`), spoof-source (`udp-spoof`), and multi-target UDP
+* **TCP testing**: single-threaded and multi-threaded TCP SYN (`tcp-syn`) and persistent-connection TCP data (`tcp-data`)
+* **HTTP testing**: `GET`, `HEAD`, and `POST` requests with configurable profiles, **weighted route+method scenarios** (`-scenario`), custom headers/cookies, path rotation, cache-busting (`?_cb=...`), and proxy rotation
+* **HTTP/2 Multiplexed Stream testing** (`http2`): concurrent HTTP/2 streams multiplexed over a small connection pool
+* **WebSocket load testing** (`ws`): concurrent `ws://` / `wss://` connections sending masked RFC 6455 text frames
+* **DNS query load testing** (`dns`): concurrent RFC 1035 UDP DNS queries (`A`, `AAAA`, `MX`, `TXT`, `NS`) against local resolvers or authoritative servers
+* **Subnet-based testing**: CIDR parsing, active host discovery, and concurrent subnet testing
+* **Rate Limiting, Ramp-Up & Burst Profiles**: configurable RPS/PPS (`rate_limit_rps`), linear ramp-up (`ramp_up_seconds`), and periodic burst/cooldown cycles (`-burst`, `-burst-window`, `-burst-cooldown`)
 
-* UDP plain-payload testing
-* UDP random-payload testing
-* UDP spoof-source testing
-* TCP SYN testing
-* Multi-threaded TCP SYN testing
-* TCP data testing
-* Multi-threaded TCP data testing
-* HTTP request testing
-* Multi-target UDP testing
-* **Subnet-based testing (NEW)**
+### Security, Diagnostics & Reporting
 
-Packet size, target port, duration, and concurrency can be configured through the interactive interface.
+* **Authorized Scope Guard**: optional allowlist enforcement (`AllowedCIDRs`, `AllowPrivateOnly`) that blocks out-of-scope IPs, CIDRs, and hostnames before any traffic is sent
+* **Non-Interactive CLI & Dry-Run**: full flag-driven execution (`-target`, `-method`, `-dry-run`, `-yes`, `-config`, etc.) for repeatable runs and automation
+* **Port Scanner & Banner Grabber**: concurrent port scanning (`common`, `80,443`, or `1-1024`) with service identification (including cPanel, WHM, Webmail, DirectAdmin, CyberPanel, Webuzo, Plesk, Webmin, databases, and common infra ports) and banner grabbing
+* **Extended Network Diagnostics**: Ping, Traceroute, DNS & Reverse DNS, TLS/SSL certificate & cipher inspection, local interfaces & ARP neighbors, and **Cloudflare & Origin Exposure Audit**
+* **HTTP Request Profiles**: built-in catalog of browser, SEO crawler, AI/LLM bot, and social/monitoring User-Agents (`random` or `round-robin` order, or custom UA)
+* **Live Metrics & Latency Percentiles**: tracks RPS/PPS, Mbps, errors, timeouts, HTTP status codes (`2xx`/`3xx`/`4xx`/`5xx`, `403`, `429`, `503`), Cloudflare hits/mitigations, and `min`/`avg`/`p50`/`p95`/`p99`/`max` latency
+* **Multi-Format Export & Report Diff**: export results to `.txt`, `.json`, `.csv`, `.md`, or `.html`, and compare two JSON reports with `-diff old.json,new.json`
 
 ---
 
-## Subnet Testing (NEW)
+## Interactive CLI
 
-The tool now supports testing entire subnets in a single operation.
-
-### How It Works
-
-1. **Parse CIDR** - Convert `192.168.1.0/24` to a list of all IPs in the range
-2. **Scan for Active Hosts** - Check which hosts are responsive on a specified port
-3. **Attack All Active Hosts** - Launch concurrent tests against all discovered hosts
-
-### Subnet Attack Configuration
+The application provides a 12-option menu-driven terminal interface:
 
 ```text
-🌐 SUBNET ATTACK CONFIGURATION
-================================
+📋 Main Menu:
 
-Enter CIDR (e.g., 192.168.1.0/24): 192.168.1.0/24
-📌 Port to scan/attack (1-65535): 80
-⏱️ Attack duration per host (seconds): 30
-📦 Packet size (bytes, 1-65500): 1024
-🧵 Max concurrent attacks (1-50): 20
-
-⚔️ Attack Method:
-1. UDP Plain
-2. UDP Random
-3. UDP Spoof
-4. TCP SYN
-5. TCP Data
+1. 🚀 Start Attack (Single Target)
+2. 🌐 Subnet Attack
+3. 🔍 Port Scanner & Banner Grabber
+4. 🩺 Extended Network Diagnostics
+5. 🔧 Configure Proxy
+6. 📊 View Statistics
+7. 💾 Save / Export Results (TXT/JSON/CSV/MD)
+8. 🛠️ Advanced Features
+9. 🧹 Validate Proxies
+10. ⚙️ Config & Scope Guard Settings
+11. 📋 Show Authorization Guidelines
+12. 🚪 Exit
 ```
 
-### Subnet Attack Flow
+The single-target traffic-testing menu provides:
 
 ```text
-[*] 🌐 Starting subnet attack on 192.168.1.0/24
-[*] 📊 CIDR 192.168.1.0/24 contains 254 IPs
-[*] 🔍 Scanning 254 hosts on port 80...
-[*] ✅ Active host found: 192.168.1.10:80
-[*] ✅ Active host found: 192.168.1.20:80
-[*] ✅ Active host found: 192.168.1.30:80
-[+] ✅ Found 15 active hosts out of 254
-[*] 🎯 Starting attack on 15 active hosts
-[*] ⚔️ Attacking 192.168.1.10:80
-[*] ⚔️ Attacking 192.168.1.20:80
-[*] ✅ Completed attack on 192.168.1.10 (1/15)
-[+] 🎉 Subnet attack completed! Attacked 15 hosts
+=== Attack / Load Test Configuration ===
+
+1. UDP Flood
+2. TCP SYN Flood
+3. TCP Data Flood
+4. HTTP Flood (Domain/URL, Profiles, Weighted Scenario)
+5. UDP Spoof Flood
+6. Multi-Target Attack
+7. DNS Query Load Test (ns1/ns2 / Local DNS)
+8. WebSocket Load Test (ws:// / wss://)
+9. HTTP/2 Multiplexed Stream Test
 ```
 
-### Subnet Attack Methods
+---
 
-| Method | Description |
-|--------|-------------|
-| UDP Plain | Fixed payload testing across subnet |
-| UDP Random | Random payload testing across subnet |
-| UDP Spoof | Spoofed source IP testing across subnet |
-| TCP SYN | SYN connection testing across subnet |
-| TCP Data | Data transmission testing across subnet |
+## Non-Interactive CLI Usage
 
-### Configuration for Subnet Testing
+Passing flags runs `ddos-tool` directly without entering the interactive menu.
 
-The following settings can be adjusted in `config.json`:
+### Common Flags
 
-```json
-{
-  "max_subnet_threads": 20,
-  "scan_timeout": 1000
-}
+| Flag | Default | Description |
+| ---- | ------- | ----------- |
+| `-target` | `""` | Target IP, hostname, or URL |
+| `-cidr` | `""` | Target CIDR subnet (e.g. `192.168.1.0/24`) |
+| `-method` | `""` | `udp`, `udp-random`, `udp-spoof`, `tcp-syn`, `tcp-data`, `http`, `http2`, `ws`, `dns`, `scan`, `diag`, `cf-audit` |
+| `-port` | `80` | Target port (`1-65535`) |
+| `-ports` | `common` | Port scan spec (`common`, `80,443`, or `1-1024`) |
+| `-duration` | `10` | Test duration in seconds |
+| `-threads` | `0` | Worker thread count (overrides config) |
+| `-packet-size` | `1024` | Packet size in bytes |
+| `-rps` | `-1` | Rate limit in requests/packets per second (`0` = unlimited, `-1` = use config) |
+| `-ramp` | `-1` | Ramp-up duration in seconds (`0` = none, `-1` = use config) |
+| `-config` | `config.json` | Path to client config JSON file |
+| `-scope-guard` | `""` | Override Scope Guard (`on` or `off`) |
+| `-allow` | `""` | Comma-separated CIDRs/IPs to add to allowlist for this run |
+| `-profile` | `""` | HTTP profile: `normal`, `random-all`, `browser`, `seo-bot`, `ai-bot`, `social-bot`, `multi`, `custom` |
+| `-agents` | `""` | Comma-separated agent IDs or numbers (e.g. `gptbot,claudebot,chrome-mac`) |
+| `-agent-order` | `""` | Agent selection order: `random` (default) or `round-robin` |
+| `-list-agents` | `false` | List all available browser and bot agents and exit |
+| `-ua` | `""` | Custom User-Agent string when `-profile=custom` |
+| `-http-method` | `""` | HTTP method for `-method=http`: `GET`, `HEAD`, or `POST` |
+| `-cache-bust` | `false` | Append cache-busting query param (`?_cb=...`) on HTTP requests |
+| `-paths` | `""` | Comma-separated paths or path file for HTTP rotation (e.g. `/,/login,/api`) |
+| `-scenario` | `""` | Weighted HTTP scenario (e.g. `60:GET:/,30:GET:/api,10:POST:/login`) |
+| `-burst` | `false` | Enable burst/spike load profile |
+| `-burst-window` | `5` | Burst active window in seconds |
+| `-burst-cooldown` | `10` | Burst cooldown window in seconds |
+| `-dns-domain` | `example.com` | Domain to query when `-method=dns` |
+| `-dns-type` | `A` | DNS record type (`A`, `AAAA`, `MX`, `TXT`, `NS`) when `-method=dns` |
+| `-cookie` | `""` | Cookie header value for HTTP requests |
+| `-header` | — | Custom HTTP header `'Key: Value'` (repeatable) |
+| `-proxy-file` | `""` | Load proxies from a `.txt` or `.json` file |
+| `-update-cf` | `false` | Force check & update Cloudflare IPv4/IPv6 CIDR cache file |
+| `-export` | `""` | Export report to file (`.json`, `.csv`, `.md`, `.html`, `.txt`) |
+| `-diff` | `""` | Compare two JSON reports: `-diff old.json,new.json` |
+| `-dry-run` | `false` | Validate target, Scope Guard, and print plan without sending traffic |
+| `-yes` | `false` | Confirm authorization non-interactively |
+
+### Examples
+
+```bash
+# Dry-run with Scope Guard enabled on a private lab target
+./bin/ddos-tool -target http://192.168.1.10:8080 -method http -rps 100 -ramp 5 -scope-guard on -allow 192.168.1.0/24 -dry-run
+
+# HTTP load test with AI/browser User-Agent rotation, cache-busting, and JSON export
+./bin/ddos-tool -target https://example.local -method http -duration 30 -threads 20 -rps 200 -profile browser -cache-bust -export report.json -yes
+
+# Port scan and banner grab on common ports
+./bin/ddos-tool -target 192.168.1.10 -method scan -ports common -export scan.md -yes
+
+# Run full diagnostics + Cloudflare origin audit
+./bin/ddos-tool -target example.com -method diag -yes
+
+# Weighted HTTP scenario with burst/spike profile
+./bin/ddos-tool -target https://example.local -method http -scenario "60:GET:/,30:GET:/api,10:POST:/login" -burst -burst-window 5 -burst-cooldown 10 -duration 30 -yes
+
+# HTTP/2 multiplexed stream test
+./bin/ddos-tool -target https://example.local -method http2 -threads 20 -duration 15 -yes
+
+# WebSocket load test
+./bin/ddos-tool -target wss://example.local/ws -method ws -threads 10 -duration 15 -yes
+
+# DNS query load test (A/AAAA/MX/TXT/NS)
+./bin/ddos-tool -target 127.0.0.1 -port 53 -method dns -dns-domain example.com -dns-type AAAA -duration 15 -yes
+
+# Compare two exported JSON reports
+./bin/ddos-tool -diff baseline.json,after.json
 ```
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `max_subnet_threads` | `20` | Max concurrent subnet attacks |
-| `scan_timeout` | `1000` | Host scan timeout in milliseconds |
+---
+
+## Authorized Scope Guard
+
+`scope_guard.go` provides an optional allowlist safety mechanism (`scope_guard_enabled`, `false` by default):
+
+* Validates single IPs, CIDR ranges, host:port strings, URLs, and resolved DNS hostnames.
+* Supports `allow_private_only` (RFC1918, loopback, link-local, and CGNAT `100.64.0.0/10`) and explicit `allowed_cidrs`.
+* Can be configured interactively under **Config & Scope Guard Settings** or per run via `-scope-guard on -allow 192.168.1.0/24`.
 
 ---
 
-## TCP Testing
+## HTTP Request Profiles
 
-### TCP SYN
+`http_profiles.go` supports realistic HTTP traffic simulation:
 
-Two execution modes are available:
-
-* Single-threaded
-* Multi-threaded
-
-The multi-threaded implementation uses configurable Go workers for concurrent connection testing.
-
-### TCP Data
-
-TCP data testing supports:
-
-* Configurable payload size
-* Persistent TCP connections
-* Single-threaded execution
-* Multi-threaded execution
-
-The multi-threaded mode creates multiple concurrent workers and maintains statistics for transmitted data.
+* **Profiles**: `normal`, `random-all`, `browser`, `seo-bot`, `ai-bot`, `social-bot`, `multi`, `custom`
+* **Agent Catalog**: includes desktop/mobile browsers (Chrome, Firefox, Safari, Edge, Opera, Samsung Internet), SEO crawlers (Googlebot, Bingbot, DuckDuckBot, YandexBot, Baiduspider, Applebot, etc.), AI/LLM bots (GPTBot, ClaudeBot, PerplexityBot, Google-Extended, CCBot, etc.), and social/monitoring bots (Facebook, Twitter/X, LinkedIn, Slack, Discord, Telegram, WhatsApp, UptimeRobot, Pingdom).
+* Run `./bin/ddos-tool -list-agents` to print the full catalog.
 
 ---
 
-## UDP Testing
+## Extended Diagnostics & Cloudflare Audit
 
-### UDP Plain
+Available via Main Menu option **4** or `-method diag` / `-method cf-audit`:
 
-Generates UDP traffic using a fixed payload.
-
-### UDP Random
-
-Generates UDP traffic with randomly generated payload data.
-
-### UDP Spoof
-
-Generates UDP testing traffic using randomly generated source-address values.
-
-The application provides these methods through the main testing menu and advanced features menu.
+1. **Ping & Traceroute**
+2. **DNS & Reverse DNS Lookup**
+3. **TLS/SSL Certificate & Cipher Check**
+4. **Local Interfaces & ARP Neighbors**
+5. **Cloudflare & Origin Exposure Audit** (checks whether resolved IPs fall within Cloudflare IPv4/IPv6 ranges, cached in `cloudflare_ips.json` and refreshable via `-update-cf`)
+6. **Full Diagnostics Suite**
 
 ---
 
-## HTTP Testing
+## Subnet Testing
 
-HTTP testing supports:
+`ddos-tool` supports testing entire subnets in a single operation:
 
-* Configurable worker count
-* HTTP GET requests
-* Proxy-based requests
-* Automatic proxy refresh
-* Request statistics
-* Error tracking
-
-When proxy mode is enabled, workers obtain HTTP clients using the configured proxy pool.
+1. **Parse CIDR** — expand a CIDR (e.g., `192.168.1.0/24`) into target IPs
+2. **Scan for Active Hosts** — check which hosts respond on the specified port
+3. **Test Active Hosts** — run concurrent tests (`udp`, `udp-random`, `udp-spoof`, `tcp-syn`, `tcp-data`) against discovered hosts
 
 ---
 
 ## Proxy Management
 
-`ddos-tool` provides several proxy-management options:
+Proxy options include:
 
-```text
 1. Auto-load from Proxifly
 2. Manual proxy input
-3. Load from file
+3. Load from `.txt` or `.json` file (including authenticated `user:pass@host:port` entries)
 4. Disable proxies
-```
 
-Supported proxy types include:
-
-* HTTP
-* SOCKS4
-* SOCKS5
-* Mixed proxy lists
-
-Proxy lists can be loaded from Proxifly's public proxy-list repository.
-
-### Proxy Validation
-
-The application can validate loaded proxies and identify working proxies based on connectivity and response time.
-
-Proxy selection uses a round-robin mechanism when multiple proxies are available.
-
----
-
-## Multi-Target Testing
-
-The tool supports testing multiple targets in a single operation.
-
-Targets can be entered as comma-separated addresses:
-
-```text
-192.168.1.10,192.168.1.20,192.168.1.30
-```
-
-The application launches a concurrent worker for each supplied target.
-
----
-
-## Statistics
-
-The built-in statistics system tracks:
-
-* Packets sent
-* Bytes sent
-* Errors
-* Test duration
-* Packets per second
-
-Example:
-
-```text
-==================================================
-📊 Attack Statistics
-Packets Sent: 15234
-Bytes Sent: 15974304 (15.24 MB)
-Errors: 0
-Duration: 30s
-Speed: 507.80 packets/second
-==================================================
-```
-
-Statistics are maintained using synchronized counters and atomic operations where appropriate.
-
----
-
-## Result Logging
-
-Operational events can be stored in:
-
-```text
-attack_results.txt
-```
-
-Logged events include:
-
-* Test start
-* Test completion
-* Proxy loading
-* Proxy validation
-* Target information
-* Packet/request counts
-* Subnet scan results
-* Active host discovery
-
-Results are timestamped before being added to the internal result log.
+Supported proxy types: **HTTP**, **SOCKS4**, **SOCKS5**, and mixed lists, with proxy validation and round-robin selection.
 
 ---
 
 ## Configuration
 
-The application uses:
-
-```text
-config.json
-```
-
-If the file does not exist, a default configuration is automatically created.
-
-### Default Configuration
+The application uses `config.json` (or a custom path via `-config`). If the file does not exist, a default configuration is created automatically:
 
 ```json
 {
+  "proxies": null,
   "attack_timeout": 60,
   "thread_count": 10,
   "packet_size": 1024,
@@ -280,195 +225,83 @@ If the file does not exist, a default configuration is automatically created.
   "save_logs": true,
   "bypass_firewall": false,
   "max_subnet_threads": 20,
-  "scan_timeout": 1000
+  "scan_timeout": 1000,
+  "scope_guard_enabled": false,
+  "allow_private_only": false,
+  "rate_limit_rps": 0,
+  "ramp_up_seconds": 0,
+  "http_profile": "normal",
+  "agent_order": "random",
+  "http_method": "GET",
+  "cache_bust": false
 }
 ```
 
 ### Configuration Options
 
-| Option               | Default | Description                       |
-| -------------------- | ------: | --------------------------------- |
-| `attack_timeout`     |    `60` | Configured testing timeout        |
-| `thread_count`       |    `10` | Number of concurrent workers      |
-| `packet_size`        |  `1024` | Default packet size               |
-| `auto_refresh`       |  `true` | Automatically refresh proxy lists |
-| `save_logs`          |  `true` | Enable result logging             |
-| `bypass_firewall`    | `false` | Configuration field               |
-| `max_subnet_threads` |    `20` | Max concurrent subnet attacks     |
-| `scan_timeout`       |  `1000` | Host scan timeout in milliseconds |
-
-The application currently allows the thread count to be configured between 1 and 100.
-
----
-
-## Pause & Resume
-
-Running traffic tests can be paused and resumed through the application.
-
-```text
-⏸️ Attack paused. Press 'r' to resume.
-
-▶️ Attack resumed.
-```
-
-The pause state is shared between testing workers through synchronized access.
-
----
-
-## Network Diagnostics
-
-The advanced menu includes network diagnostics.
-
-Available diagnostics include:
-
-* `ping`
-* `traceroute`
-
-The tool checks whether the relevant system utilities exist before attempting to execute them.
+| Option | Default | Description |
+| ------ | ------: | ----------- |
+| `attack_timeout` | `60` | Configured testing timeout (seconds) |
+| `thread_count` | `10` | Number of concurrent workers (`1-100`) |
+| `packet_size` | `1024` | Default packet size (bytes) |
+| `auto_refresh` | `true` | Auto-refresh proxy lists / live dashboard |
+| `save_logs` | `true` | Enable result logging |
+| `bypass_firewall` | `false` | Configuration field |
+| `max_subnet_threads` | `20` | Max concurrent subnet workers |
+| `scan_timeout` | `1000` | Host/port scan timeout in milliseconds |
+| `scope_guard_enabled` | `false` | Enforce `allowed_cidrs` / `allow_private_only` |
+| `allow_private_only` | `false` | Allow RFC1918, loopback, link-local, CGNAT ranges |
+| `allowed_cidrs` | `[]` | Explicit allowlisted IPs or CIDRs |
+| `rate_limit_rps` | `0` | Global rate limit in RPS/PPS (`0` = unlimited) |
+| `ramp_up_seconds` | `0` | Linear ramp-up duration in seconds |
+| `http_profile` | `"normal"` | HTTP User-Agent profile mode |
+| `selected_agents` | `[]` | Selected agent IDs for `multi` profile |
+| `agent_order` | `"random"` | Agent selection order (`random` or `round-robin`) |
+| `custom_user_agent` | `""` | Custom User-Agent for `custom` profile |
+| `http_method` | `"GET"` | HTTP method (`GET`, `HEAD`, `POST`) |
+| `cache_bust` | `false` | Append `?_cb=` cache-busting parameter |
+| `target_paths` | `[]` | Paths to rotate during HTTP tests |
+| `custom_headers` | `{}` | Custom HTTP headers map |
+| `burst_enabled` | `false` | Enable periodic burst/cooldown load profile |
+| `burst_window_sec` | `5` | Active burst window duration in seconds |
+| `burst_cooldown_sec` | `10` | Cooldown window duration in seconds |
+| `scenario_spec` | `""` | Weighted HTTP scenario spec (`weight:METHOD:/path`) |
 
 ---
 
-## System Information
-
-The system-information feature can collect information such as:
-
-* Operating system/kernel information
-* Current user
-* Current working directory
-* Date/time
-* System uptime
-
-The commands are selected according to the host operating system.
-
----
-
-## Shell Command
-
-The advanced menu includes a shell-command interface.
-
-Commands are executed through the host operating system's shell:
-
-* `cmd /c` on Windows
-* `sh -c` on Unix-like systems
-
-> ⚠️ Only execute trusted commands. This feature provides direct command execution with the permissions of the running process.
-
----
-
-## Interactive CLI
-
-The application provides a menu-driven terminal interface:
-
-```text
-📋 Main Menu:
-
-1. 🚀 Start Attack (Single Target)
-2. 🌐 Subnet Attack (New!)
-3. 🔧 Configure Proxy
-4. 📊 View Statistics
-5. 💾 Save Results
-6. 🛠️ Advanced Features
-7. 🧹 Validate Proxies
-8. ⚙️ Config Settings
-9. 📋 Show Authorization Guidelines
-10. 🚪 Exit
-```
-
-The traffic-testing menu provides:
-
-```text
-=== Attack Configuration ===
-
-1. UDP Flood
-2. TCP SYN Flood
-3. TCP Data Flood
-4. HTTP Flood
-5. UDP Spoof Flood
-6. Multi-Target Attack
-```
-
-These menus are implemented directly in the application source.
-
----
-
-## Authorization & Ethical Testing
-
-Before entering the main application, the user must confirm authorization:
-
-```text
-Do you have proper authorization to test? (yes/no):
-```
-
-If authorization is not confirmed, the application exits.
-
-The application also provides built-in ethical testing guidelines covering:
-
-* Written authorization
-* Authorized penetration testing
-* Internal security assessments
-* Educational testing
-* Performance testing
-* Bug-bounty scope
-* Prohibited unauthorized use
-* Responsible disclosure
-
----
-
-## Installation
+## Installation & Build
 
 ### Requirements
 
-* Go 1.20 or newer
+* Go **1.26.2** or newer (see [`go.mod`](go.mod))
 * Linux, macOS, or Windows
-* Network connectivity for HTTP/proxy functionality
+* Optional system utilities: `ping`, `traceroute`
 
-This repository currently does not include a `go.mod`; the commands below compile `main.go` directly.
-
-Optional system utilities:
-
-* `ping`
-* `traceroute`
-
----
-
-## Clone
+### Build with Make
 
 ```bash
-git clone https://github.com/khalequzzaman17/ddos-tool.git
+# Run go vet, tests (-race), and build ./bin/ddos-tool
+make all
 
-cd ddos-tool
+# Or individual targets
+make vet
+make test
+make build
+make build-all   # Cross-compile for darwin/linux/windows
+make clean
 ```
 
----
-
-## Build
-
-Build the application as:
+### Build & Run with Go
 
 ```bash
-go build -o ddos-tool main.go
+go build -o bin/ddos-tool .
+./bin/ddos-tool
 ```
 
-This produces:
-
-```text
-ddos-tool
-```
-
----
-
-## Run
-
-Linux/macOS:
+Or run directly:
 
 ```bash
-./ddos-tool
-```
-
-Or run directly using Go:
-
-```bash
-go run main.go
+go run .
 ```
 
 ---
@@ -477,110 +310,39 @@ go run main.go
 
 ```text
 ddos-tool/
-├── main.go
+├── Makefile
+├── go.mod
+├── main.go             # Interactive CLI, UDP/TCP/Multi-target/Subnet testing, config
+├── cli.go              # Non-interactive CLI flag parser & runner
+├── load_modes.go       # HTTP/2 streams, WebSocket, DNS load test, weighted scenarios
+├── scope_guard.go      # Scope Guard & CIDR/IP allowlist enforcement
+├── http_profiles.go    # Browser, SEO, AI, and social User-Agent profiles
+├── cf_audit.go         # Cloudflare IP range cache & origin exposure audit
+├── diagnostics.go      # DNS, TLS, Ping/Traceroute, local interfaces & ARP
+├── scanner.go          # Concurrent port scanner & banner grabber
+├── metrics.go          # Live metrics, latency percentiles, rate limiter & ramp-up
+├── export.go           # TXT/JSON/CSV/MD/HTML report export & JSON diff
+├── proxy.go            # Proxifly, manual, and file proxy loading & validation
+├── main_test.go        # Unit tests
 ├── README.md
 └── LICENSE
 ```
 
-The project is currently a single-file Go program. There are no committed dependency, test, CI, or configuration files.
-
 ### Runtime Files
 
-The application creates additional files when required:
+The application may generate local files during execution:
 
-```text
-config.json
-attack_results.txt
-```
+* `config.json` — persisted runtime configuration
+* `cloudflare_ips.json` — cached Cloudflare IPv4/IPv6 CIDRs
+* `attack_results.txt` / `report.{json,csv,md,html}` — exported test reports
 
-These files are generated locally and are not required to be committed to the repository.
-
-#### `config.json`
-
-Stores the application's runtime configuration, including:
-
-* Thread count
-* Packet size
-* Proxy auto-refresh
-* Result logging
-* Attack timeout
-* Max subnet threads
-* Scan timeout
-
-If `config.json` does not exist, the application automatically creates it with the default configuration.
-
-#### `attack_results.txt`
-
-Stores timestamped testing and operational results when the user chooses to save results.
-
-These runtime files should not be committed to Git. If you run the tool locally, add them to your local `.gitignore`.
+These runtime files should not be committed to Git.
 
 ---
 
 ## Technology
 
-Built with Go and the standard library.
-
-Core packages include:
-
-```text
-bufio
-crypto/rand
-encoding/json
-io
-net
-net/http
-net/url
-os
-os/exec
-runtime
-strconv
-strings
-sync
-sync/atomic
-time
-```
-
-The project uses only the Go standard library. Go goroutines, mutexes, wait groups, and atomic counters handle concurrent testing and statistics collection.
-
----
-
-## Use Cases
-
-`ddos-tool` can be used in controlled environments for:
-
-* Network stress testing
-* Security research
-* Authorized penetration testing
-* Internal infrastructure testing
-* Traffic-generation experiments
-* Network resilience testing
-* Subnet discovery and testing
-* Educational demonstrations
-* Laboratory research
-
----
-
-## Recommended Lab Setup
-
-For experimentation, use an isolated environment:
-
-```text
-┌──────────────────────┐
-│   Test Controller    │
-│      ddos-tool       │
-└──────────┬───────────┘
-           │
-       Isolated LAN
-           │
-           ▼
-┌──────────────────────┐
-│     Test Target      │
-│    VM / Lab Server   │
-└──────────────────────┘
-```
-
-Use dedicated test infrastructure whenever possible.
+Built with Go and the Go standard library (`net`, `net/http`, `crypto/tls`, `crypto/rand`, `encoding/json`, `encoding/csv`, `flag`, `sync`, `sync/atomic`, `context`, etc.) with zero external module dependencies.
 
 ---
 
@@ -600,53 +362,7 @@ Do not use this software against:
 
 Unauthorized denial-of-service activity may cause service disruption and may violate applicable laws, contracts, or acceptable-use policies.
 
-**The authorization prompt in the application does not itself grant permission to test a target. You must obtain authorization independently.**
-
----
-
-## Responsible Disclosure
-
-If an authorized assessment identifies a vulnerability:
-
-1. Document the finding.
-2. Preserve relevant evidence.
-3. Report the issue to the system owner.
-4. Provide reproducible technical details where appropriate.
-5. Allow reasonable time for remediation.
-6. Avoid public disclosure of sensitive information without authorization.
-
----
-
-## Contributing
-
-Contributions are welcome for legitimate security research and network-testing purposes.
-
-Useful contributions include:
-
-* Performance improvements
-* Better statistics
-* Improved configuration handling
-* Better error handling
-* Cross-platform improvements
-* Testing and CI
-* Documentation
-* Safer laboratory workflows
-* Code quality improvements
-* Subnet scanning optimizations
-
-### Development
-
-Format the Go source before committing:
-
-```bash
-gofmt -w main.go
-```
-
-Build and verify:
-
-```bash
-go build -o ddos-tool main.go
-```
+**The authorization prompt in the application (or `-yes` flag) does not itself grant permission to test a target. You must obtain authorization independently.**
 
 ---
 
@@ -674,40 +390,4 @@ See [`LICENSE`](LICENSE) for the complete terms.
 
 **Khalequzzaman**
 
-GitHub:
-https://github.com/khalequzzaman17
-
-Repository:
-https://github.com/khalequzzaman17/ddos-tool
-
----
-
-## ⭐ Support
-
-If you find the project useful for legitimate research or authorized testing:
-
-* ⭐ Star the repository
-* 🐛 Report reproducible bugs
-* 💡 Suggest improvements
-* 🔧 Submit improvements through pull requests
-
----
-
-> **Use responsibly. Test only with authorization.**
-
----
-
-## 📋 Summary of Updates
-
-| Section | Changes |
-|---------|---------|
-| **Features** | Added "Subnet-based testing (NEW)" |
-| **New Section** | Subnet Testing with complete documentation |
-| **Subnet Attack Flow** | Added example output |
-| **Subnet Attack Methods** | Added table of methods |
-| **Configuration** | Added `max_subnet_threads`, `scan_timeout` |
-| **Configuration Options** | Added new rows for subnet settings |
-| **Result Logging** | Added subnet scan results, active host discovery |
-| **Main Menu** | Updated to show option 2 as Subnet Attack |
-| **Use Cases** | Added "Subnet discovery and testing" |
-| **Contributing** | Added "Subnet scanning optimizations" |
+GitHub: https://github.com/khalequzzaman17

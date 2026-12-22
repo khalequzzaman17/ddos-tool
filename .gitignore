@@ -1,0 +1,16 @@
+# Build outputs
+bin/
+ddos-tool
+*.exe
+
+# Runtime generated files
+config.json
+cloudflare_ips.json
+attack_results.txt
+report.json
+report.csv
+report.md
+report.html
+
+# OS / Editor
+.DS_Store
