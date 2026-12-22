@@ -383,11 +383,3 @@ The software is provided **"as is"**, without warranties of any kind.
 This project is distributed under the **MIT License**.
 
 See [`LICENSE`](LICENSE) for the complete terms.
-
----
-
-## Author
-
-**Khalequzzaman**
-
-GitHub: https://github.com/khalequzzaman17

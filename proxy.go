@@ -95,6 +95,13 @@ func updateProxyList(protocol string) error {
 	return nil
 }
 
+// hasActiveProxies safely checks whether proxy mode is enabled and at least one proxy is loaded.
+func hasActiveProxies() bool {
+	proxyMutex.Lock()
+	defer proxyMutex.Unlock()
+	return useProxy && len(proxyList) > 0
+}
+
 // getNextProxy returns the next working proxy using round-robin, or nil if none are working.
 func getNextProxy() *Proxy {
 	proxyMutex.Lock()

@@ -434,7 +434,11 @@ func http2StreamLoadTest(urlStr string, duration int) {
 				}
 				applyHTTPProfile(req, config.HTTPProfile, config.CustomUserAgent, n)
 				for k, v := range config.CustomHeaders {
-					req.Header.Set(k, v)
+					if strings.EqualFold(k, "Host") {
+						req.Host = v
+					} else {
+						req.Header.Set(k, v)
+					}
 				}
 
 				t0 := time.Now()

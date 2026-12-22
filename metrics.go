@@ -401,6 +401,9 @@ func (rl *RateLimiter) Wait(ctx context.Context) bool {
 // startTestContext creates a cancellable context that stops on duration or Ctrl+C,
 // and optionally runs the 1-second live dashboard.
 func startTestContext(target, method string, durationSec int) (context.Context, context.CancelFunc) {
+	if durationSec <= 0 {
+		durationSec = 1
+	}
 	resetLiveMetrics(target, method)
 	setStopped(false)
 

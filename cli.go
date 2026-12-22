@@ -238,6 +238,8 @@ func parseAndRunCLI() bool {
 		fmt.Printf("  HTTPProfile: %s (order: %s, agents: %v)\n",
 			normalizeHTTPProfile(config.HTTPProfile), config.AgentOrder, config.SelectedAgents)
 		fmt.Printf("  HTTPMethod:  %s (CacheBust: %t, Paths: %v)\n", config.HTTPMethod, config.CacheBust, config.TargetPaths)
+		fmt.Printf("  Scenario:    %s (Burst: %t, Window: %ds, Cooldown: %ds)\n",
+			config.ScenarioSpec, config.BurstEnabled, config.BurstWindowSec, config.BurstCooldownSec)
 		fmt.Printf("  ConfigFile:  %s\n", activeConfigPath)
 		fmt.Printf("  ScopeGuard:  %t (AllowPrivate=%t, AllowedCIDRs=%v)\n",
 			config.ScopeGuardEnabled, config.AllowPrivateOnly, config.AllowedCIDRs)
