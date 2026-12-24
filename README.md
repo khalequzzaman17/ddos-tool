@@ -4,7 +4,7 @@
 
 `ddos-tool` is an interactive and scriptable command-line network testing utility written in Go.
 
-It provides TCP, UDP, HTTP, **HTTP/2 multiplexed**, **WebSocket**, and **DNS** traffic-generation methods, **weighted HTTP scenario & burst/spike load profiles**, **non-interactive CLI automation**, **Authorized Scope Guard**, **HTTP browser & bot User-Agent profiles**, **concurrent port scanning & banner grabbing**, **extended network diagnostics & Cloudflare origin audit**, **rate limiting & ramp-up**, **live latency/status metrics**, **multi-format report export & diffing**, proxy management, and **subnet-based testing**.
+It provides TCP, UDP, HTTP, **HTTP/2 multiplexed**, **HTTP/3 QUIC**, **WebSocket**, **TLS Handshake**, **Slow-HTTP / Slow-Read**, **gRPC**, **GraphQL**, **SSE**, **ICMP**, **SMTP/SSH**, **Mixed L4+L7**, and **DNS** traffic-generation methods, **c99-style Subdomain Finder & Full Dynamic DNS Enumerator**, **CMS/Website stack detection & presets** (`static`, `wordpress`, `woocommerce`, `laravel`, `dle`, `nextjs`, `drupal`, `joomla`), **Web Security & Header Audit**, **non-interactive CLI automation** (`-json`, `-targets-file`, `-baseline`, `-step-rps`, `-max-error-rate`, `-max-p95-ms`), **Authorized Scope Guard**, **HTTP browser & bot User-Agent profiles**, **concurrent port scanning & banner grabbing**, **Cloudflare & Origin exposure audit**, **multi-format report export & diffing**, **URL/file proxy loading & health checking**, and **subnet-based testing**.
 
 The project is intended only for **authorized penetration testing, security research, network performance testing, education, and controlled laboratory environments**.
 
@@ -21,13 +21,19 @@ The project is intended only for **authorized penetration testing, security rese
 * **UDP testing**: plain payload (`udp`), random payload (`udp-random`), spoof-source (`udp-spoof`), and multi-target UDP
 * **TCP testing**: single-threaded and multi-threaded TCP SYN (`tcp-syn`) and persistent-connection TCP data (`tcp-data`)
 * **HTTP testing**: `GET`, `HEAD`, and `POST` requests with configurable profiles, **weighted route+method scenarios** (`-scenario`), custom headers/cookies, path rotation, cache-busting (`?_cb=...`), and proxy rotation
-* **HTTP/2 Multiplexed Stream testing** (`http2`): concurrent HTTP/2 streams multiplexed over a small connection pool
+* **HTTP/2 & HTTP/3 QUIC testing** (`http2`, `http3`): concurrent HTTP/2 multiplexed streams and RFC 9000 QUIC v1 Initial UDP probes
+* **TLS, Slow-Connection & Protocol testing**: `tls-handshake`, `slow-http` (connection hold), `slow-read` (small-window read), `http-range`, `sse`, `grpc`, `graphql`, `smtp`, `ssh-kex`, `icmp`, and `mixed` (L4 + L7 combined)
+* **Website / CMS Presets & Sitemap Crawler**: `-preset` (`auto`, `static`, `wordpress`, `woocommerce`, `laravel`, `dle`, `nextjs`, `drupal`, `joomla`, `cms`), `-crawl-sitemap`, `-cookie-jar` (`X-XSRF-TOKEN`), `-connect-ip`, `-body`/`-body-file` templates, and `-expect-status`/`-expect-text` assertions
 * **WebSocket load testing** (`ws`): concurrent `ws://` / `wss://` connections sending masked RFC 6455 text frames
 * **DNS query load testing** (`dns`): concurrent RFC 1035 UDP DNS queries (`A`, `AAAA`, `MX`, `TXT`, `NS`) against local resolvers or authoritative servers
 * **Subnet-based testing**: CIDR parsing, active host discovery, and concurrent subnet testing
-* **Rate Limiting, Ramp-Up & Burst Profiles**: configurable RPS/PPS (`rate_limit_rps`), linear ramp-up (`ramp_up_seconds`), and periodic burst/cooldown cycles (`-burst`, `-burst-window`, `-burst-cooldown`)
+* **Rate Limiting, Step-Load, Burst & SLA Auto-Stop**: configurable RPS/PPS (`-rps`), linear ramp-up (`-ramp`), step-load increments (`-step-rps`, `-step-interval`), burst/cooldown cycles (`-burst`), pre-flight baseline delta (`-baseline`), and SLA auto-stop (`-max-error-rate`, `-max-p95-ms`)
 
-### Security, Diagnostics & Reporting
+### Reconnaissance, Security, Diagnostics & Reporting
+
+* **c99-Style Subdomain Finder & Full DNS Enumerator** (`subenum`): validates any global TLD/ccTLD/IDN (including `.pp.ua`, `.com.bd`), detects `NXDOMAIN`, queries 6 passive OSINT sources (`crt.sh`, `HackerTarget`, `AnubisDB`, `AlienVault OTX`, `Wayback CDX`, `RapidDNS`) + wildcard-filtered recursive discovery up to 5 levels (`-max-depth`), enumerates all DNS records (`A`, `AAAA`, `CNAME`, `NS`, `MX`, `TXT/SPF`, `DMARC`, `DKIM`, `BIMI`, `MTA-STS`, `SRV`, `SOA`, `CAA`, `DS`, `DNSKEY`), probes HTTP (`-probe-http`), and verifies Origin IPs (`-verify-origin`)
+* **Website Stack & Security Audits**: `stack-detect` (WordPress, WooCommerce, Laravel, DLE, Next.js, Drupal, Joomla, Static) and `sec-audit` (HSTS, CSP, XFO, CORS, cookie flags, `OPTIONS Allow`)
+* **Proxy URL Loader & Health Check**: load proxies from local `.txt`/`.json` files or HTTP/HTTPS URLs (`-proxy-url`), health-check & sort by latency (`-proxy-check`), with per-request cached rotation and circuit-breaker failover
 
 * **Authorized Scope Guard**: optional allowlist enforcement (`AllowedCIDRs`, `AllowPrivateOnly`) that blocks out-of-scope IPs, CIDRs, and hostnames before any traffic is sent
 * **Non-Interactive CLI & Dry-Run**: full flag-driven execution (`-target`, `-method`, `-dry-run`, `-yes`, `-config`, etc.) for repeatable runs and automation
@@ -315,6 +321,7 @@ make vet
 make test
 make build
 make build-all   # Cross-compile for darwin/linux/windows
+make docs        # Generate documentation.pdf via scripts/generate_pdf.sh
 make clean
 ```
 
@@ -339,18 +346,24 @@ go run .
 ddos-tool/
 ├── Makefile
 ├── go.mod
-├── main.go             # Interactive CLI, UDP/TCP/Multi-target/Subnet testing, config
-├── cli.go              # Non-interactive CLI flag parser & runner
-├── load_modes.go       # HTTP/2 streams, WebSocket, DNS load test, weighted scenarios
+├── main.go             # Interactive CLI, UDP/TCP/HTTP/Multi-target/Subnet testing, config
+├── cli.go              # Non-interactive CLI flag parser, validation & batch runner
+├── subdomain.go        # c99-style subdomain finder, RFC 1035 DNS parser & origin check
+├── web_presets.go      # Stack detector, CMS presets, sitemap crawler, baseline & sec-audit
+├── extra_methods.go    # TLS handshake, slow-http/read, HTTP/3, gRPC, GraphQL, SSE, SMTP, SSH, ICMP, mixed
+├── load_modes.go       # HTTP/2 streams, WebSocket, DNS load test, weighted scenarios & templates
 ├── scope_guard.go      # Scope Guard & CIDR/IP allowlist enforcement
 ├── http_profiles.go    # Browser, SEO, AI, and social User-Agent profiles
 ├── cf_audit.go         # Cloudflare IP range cache & origin exposure audit
 ├── diagnostics.go      # DNS, TLS, Ping/Traceroute, local interfaces & ARP
 ├── scanner.go          # Concurrent port scanner & banner grabber
-├── metrics.go          # Live metrics, latency percentiles, rate limiter & ramp-up
-├── export.go           # TXT/JSON/CSV/MD/HTML report export & JSON diff
-├── proxy.go            # Proxifly, manual, and file proxy loading & validation
-├── main_test.go        # Unit tests
+├── metrics.go          # Live metrics, WAF trigger tracking, rate limiter, step-load & SLA monitor
+├── export.go           # TXT/JSON/CSV/MD/HTML report export, report diff & subdomain diff
+├── proxy.go            # Proxifly, file, URL proxy loading, health check & cached rotation
+├── project_test.go     # Comprehensive race-tested project suite
+├── scripts/
+│   ├── documentation.html
+│   └── generate_pdf.sh # On-demand PDF documentation generator (make docs)
 ├── README.md
 └── LICENSE
 ```
