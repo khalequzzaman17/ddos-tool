@@ -2,13 +2,17 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +20,44 @@ import (
 )
 
 const maxProxyConsecutiveFails = 3
+
+var (
+	proxyClientCache = make(map[string]*http.Client)
+	proxyClientMu    sync.Mutex
+)
+
+func buildHTTPTransport(proxyURL *url.URL, connectIP string, maxConnsPerHost int) *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	t := &http.Transport{
+		MaxIdleConns:        500,
+		MaxIdleConnsPerHost: 500,
+		IdleConnTimeout:     30 * time.Second,
+		ForceAttemptHTTP2:   true,
+	}
+	if maxConnsPerHost > 0 {
+		t.MaxConnsPerHost = maxConnsPerHost
+		t.MaxIdleConnsPerHost = maxConnsPerHost
+	}
+	if proxyURL != nil {
+		t.Proxy = http.ProxyURL(proxyURL)
+	}
+	if connectIP != "" {
+		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil || port == "" {
+				port = "443"
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(connectIP, port))
+		}
+		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	} else {
+		t.DialContext = dialer.DialContext
+	}
+	return t
+}
 
 // loadProxiesFromProxifly downloads a public proxy list from Proxifly.
 func loadProxiesFromProxifly(protocol string) ([]string, error) {
@@ -142,20 +184,9 @@ func recordProxyResult(p *Proxy, ok bool) {
 	}
 }
 
-// getHTTPClientWithProxy builds a high-concurrency HTTP client and returns the chosen proxy (if any).
+// getHTTPClientWithProxy builds or reuses a cached high-concurrency HTTP client and returns the chosen proxy (if any).
 func getHTTPClientWithProxy() (*http.Client, *Proxy) {
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	transport := &http.Transport{
-		DialContext:         dialer.DialContext,
-		MaxIdleConns:        500,
-		MaxIdleConnsPerHost: 500,
-		IdleConnTimeout:     30 * time.Second,
-		ForceAttemptHTTP2:   true,
-	}
-
+	connectIP := strings.TrimSpace(config.ConnectIP)
 	var chosen *Proxy
 	if useProxy && len(proxyList) > 0 {
 		if proxy := getNextProxy(); proxy != nil {
@@ -169,16 +200,35 @@ func getHTTPClientWithProxy() (*http.Client, *Proxy) {
 				if user != "" && pass != "" {
 					proxyURL.User = url.UserPassword(user, pass)
 				}
-				transport.Proxy = http.ProxyURL(proxyURL)
-				chosen = proxy
+				cacheKey := proxyURL.String() + "|ip=" + connectIP
+				proxyClientMu.Lock()
+				cached, ok := proxyClientCache[cacheKey]
+				if !ok {
+					cached = &http.Client{
+						Transport: buildHTTPTransport(proxyURL, connectIP, 0),
+						Timeout:   6 * time.Second,
+					}
+					proxyClientCache[cacheKey] = cached
+				}
+				proxyClientMu.Unlock()
+				return cached, proxy
 			}
+			chosen = proxy
 		}
 	}
 
-	return &http.Client{
-		Transport: transport,
-		Timeout:   5 * time.Second,
-	}, chosen
+	cacheKey := "direct|ip=" + connectIP
+	proxyClientMu.Lock()
+	cached, ok := proxyClientCache[cacheKey]
+	if !ok {
+		cached = &http.Client{
+			Transport: buildHTTPTransport(nil, connectIP, 0),
+			Timeout:   6 * time.Second,
+		}
+		proxyClientCache[cacheKey] = cached
+	}
+	proxyClientMu.Unlock()
+	return cached, chosen
 }
 
 // getHTTPClient returns a high-concurrency HTTP client (with optional proxy).
@@ -213,54 +263,120 @@ func testProxy(proxy Proxy) bool {
 	return time.Since(start) <= 3*time.Second
 }
 
-// validateAllProxies tests all loaded proxies concurrently.
-func validateAllProxies() {
+// checkProxyHealth concurrently probes all loaded proxies against checkURL,
+// removes dead proxies, sorts live ones by lowest latency, and returns (alive, total).
+func checkProxyHealth(checkURL string, workers int, timeout time.Duration) (int, int) {
+	if strings.TrimSpace(checkURL) == "" {
+		checkURL = "https://cp.cloudflare.com/generate_204"
+	}
+	if workers <= 0 {
+		workers = 50
+	}
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+
 	proxyMutex.Lock()
 	if len(proxyList) == 0 {
 		proxyMutex.Unlock()
-		warning("No proxies loaded to validate.")
-		return
+		warning("No proxies loaded to check.")
+		return 0, 0
 	}
 	snapshot := make([]Proxy, len(proxyList))
 	copy(snapshot, proxyList)
 	proxyMutex.Unlock()
 
-	info(fmt.Sprintf("Validating %d proxies...", len(snapshot)))
+	info(fmt.Sprintf("🩺 Checking health of %d proxies (%d workers, target: %s)...", len(snapshot), workers, checkURL))
 
-	results := make([]bool, len(snapshot))
-	checkedAt := make([]time.Time, len(snapshot))
+	type probeRes struct {
+		proxy   Proxy
+		ok      bool
+		latency time.Duration
+	}
+	results := make([]probeRes, len(snapshot))
+	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
-	var validCount int32 = 0
 
 	for i := range snapshot {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			ok := testProxy(snapshot[idx])
-			results[idx] = ok
-			checkedAt[idx] = time.Now()
-			if ok {
-				atomic.AddInt32(&validCount, 1)
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			p := snapshot[idx]
+			proxyURL, err := url.Parse(p.Address)
+			if err != nil {
+				results[idx] = probeRes{proxy: p, ok: false}
+				return
 			}
+			if p.Username != "" && p.Password != "" {
+				proxyURL.User = url.UserPassword(p.Username, p.Password)
+			}
+			client := &http.Client{
+				Timeout: timeout,
+				Transport: &http.Transport{
+					Proxy:             http.ProxyURL(proxyURL),
+					DisableKeepAlives: true,
+				},
+			}
+			start := time.Now()
+			resp, err := client.Get(checkURL)
+			lat := time.Since(start)
+			if err != nil {
+				results[idx] = probeRes{proxy: p, ok: false}
+				return
+			}
+			_ = resp.Body.Close()
+			ok := resp.StatusCode >= 200 && resp.StatusCode < 500
+			p.Working = ok
+			p.FailCount = 0
+			p.LastTest = time.Now()
+			results[idx] = probeRes{proxy: p, ok: ok, latency: lat}
 		}(i)
 	}
-
 	wg.Wait()
 
-	proxyMutex.Lock()
-	for i := range snapshot {
-		if i < len(proxyList) && proxyList[i].Address == snapshot[i].Address {
-			proxyList[i].Working = results[i]
-			proxyList[i].LastTest = checkedAt[i]
-			if results[i] {
-				proxyList[i].FailCount = 0
-			}
+	var alive []probeRes
+	for _, r := range results {
+		if r.ok {
+			alive = append(alive, r)
 		}
 	}
+	sort.Slice(alive, func(i, j int) bool {
+		return alive[i].latency < alive[j].latency
+	})
+
+	liveProxies := make([]Proxy, len(alive))
+	for i, r := range alive {
+		liveProxies[i] = r.proxy
+	}
+
+	proxyMutex.Lock()
+	proxyList = liveProxies
+	useProxy = len(liveProxies) > 0
 	proxyMutex.Unlock()
 
-	success(fmt.Sprintf("%d/%d proxies are working", validCount, len(snapshot)))
-	addResult(fmt.Sprintf("Proxy validation: %d/%d working", validCount, len(snapshot)))
+	proxyClientMu.Lock()
+	for _, c := range proxyClientCache {
+		c.CloseIdleConnections()
+	}
+	proxyClientCache = make(map[string]*http.Client)
+	proxyClientMu.Unlock()
+
+	if len(alive) > 0 {
+		success(fmt.Sprintf("Proxy health check: %d/%d alive (fastest: %dms, slowest: %dms)",
+			len(alive), len(snapshot), alive[0].latency.Milliseconds(), alive[len(alive)-1].latency.Milliseconds()))
+	} else {
+		warning(fmt.Sprintf("Proxy health check: 0/%d proxies alive (proxies disabled)", len(snapshot)))
+	}
+	addResult(fmt.Sprintf("Proxy health check: %d/%d alive", len(alive), len(snapshot)))
+	return len(alive), len(snapshot)
+}
+
+// validateAllProxies tests all loaded proxies concurrently.
+func validateAllProxies() {
+	checkProxyHealth("http://httpbin.org/ip", 50, 4*time.Second)
 }
 
 // parseProxyLine parses a single proxy line in formats:
@@ -315,24 +431,15 @@ func parseProxyLine(raw string) (Proxy, bool) {
 	}, true
 }
 
-// loadProxiesFromFile loads proxies from a .txt or .json file.
-func loadProxiesFromFile(filename string) error {
-	if !Exists(filename) {
-		return fmt.Errorf("file '%s' not found", filename)
-	}
-
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		return fmt.Errorf("failed to read file: %v", err)
-	}
-
+// parseProxiesData parses raw .txt or .json proxy payload into a slice of Proxy.
+func parseProxiesData(data []byte, sourceHint string) ([]Proxy, error) {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "" {
-		return fmt.Errorf("proxy file '%s' is empty", filename)
+		return nil, fmt.Errorf("proxy source '%s' is empty", sourceHint)
 	}
 
 	var loaded []Proxy
-	isJSON := strings.EqualFold(filepath.Ext(filename), ".json") ||
+	isJSON := strings.EqualFold(filepath.Ext(sourceHint), ".json") ||
 		strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{")
 
 	if isJSON {
@@ -390,7 +497,7 @@ func loadProxiesFromFile(filename string) error {
 					Proxies []jsonProxy `json:"proxies"`
 				}
 				if err := json.Unmarshal([]byte(trimmed), &wrapper); err != nil {
-					return fmt.Errorf("invalid JSON proxy file: %v", err)
+					return nil, fmt.Errorf("invalid JSON proxy data: %v", err)
 				}
 				for _, jp := range wrapper.Proxies {
 					if p, ok := convert(jp); ok {
@@ -409,16 +516,76 @@ func loadProxiesFromFile(filename string) error {
 	}
 
 	if len(loaded) == 0 {
-		return fmt.Errorf("no valid proxies found in '%s'", filename)
+		return nil, fmt.Errorf("no valid proxies found in '%s'", sourceHint)
 	}
+	return loaded, nil
+}
 
+func appendLoadedProxies(loaded []Proxy, source string) {
 	proxyMutex.Lock()
 	proxyList = append(proxyList, loaded...)
 	useProxy = true
 	total := len(proxyList)
 	proxyMutex.Unlock()
 
-	success(fmt.Sprintf("Loaded %d proxies from '%s' (total: %d)", len(loaded), filename, total))
+	success(fmt.Sprintf("Loaded %d proxies from '%s' (total: %d)", len(loaded), source, total))
+	addResult(fmt.Sprintf("Loaded %d proxies from %s (total: %d)", len(loaded), source, total))
+}
+
+// loadProxiesFromURL downloads and parses a .txt or .json proxy list directly from an HTTP/HTTPS URL.
+func loadProxiesFromURL(rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("invalid proxy URL '%s': must start with http:// or https://", rawURL)
+	}
+
+	info(fmt.Sprintf("Downloading proxies from %s...", rawURL))
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		return fmt.Errorf("failed to download proxies: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("server returned HTTP %d from %s", resp.StatusCode, rawURL)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return fmt.Errorf("failed to read response body: %v", err)
+	}
+
+	loaded, err := parseProxiesData(data, parsed.Path)
+	if err != nil {
+		return err
+	}
+	appendLoadedProxies(loaded, rawURL)
+	return nil
+}
+
+// loadProxiesFromFile loads proxies from a .txt or .json file (or URL if prefixed with http(s)://).
+func loadProxiesFromFile(filename string) error {
+	trimmedName := strings.TrimSpace(filename)
+	if strings.HasPrefix(strings.ToLower(trimmedName), "http://") || strings.HasPrefix(strings.ToLower(trimmedName), "https://") {
+		return loadProxiesFromURL(trimmedName)
+	}
+
+	if !Exists(filename) {
+		return fmt.Errorf("file '%s' not found", filename)
+	}
+
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return fmt.Errorf("failed to read file: %v", err)
+	}
+
+	loaded, err := parseProxiesData(data, filename)
+	if err != nil {
+		return err
+	}
+	appendLoadedProxies(loaded, filename)
 	return nil
 }
 
@@ -428,9 +595,10 @@ func configureProxy() {
 	printColor(colorYellow, "1. Auto-load from Proxifly\n")
 	printColor(colorYellow, "2. Manual proxy input\n")
 	printColor(colorYellow, "3. Load from file (.txt / .json)\n")
-	printColor(colorYellow, "4. Disable proxies\n")
+	printColor(colorYellow, "4. Load from URL (http/https .txt / .json)\n")
+	printColor(colorYellow, "5. Disable proxies\n")
 
-	choice := validateInt("Choice (1-4): ", 1, 4)
+	choice := validateInt("Choice (1-5): ", 1, 5)
 
 	switch choice {
 	case 1:
@@ -463,6 +631,12 @@ func configureProxy() {
 		}
 
 	case 4:
+		rawURL := readLine("Proxy list URL (http/https): ")
+		if err := loadProxiesFromURL(rawURL); err != nil {
+			errorMsg(fmt.Sprintf("Failed to load proxies from URL: %v", err))
+		}
+
+	case 5:
 		proxyMutex.Lock()
 		useProxy = false
 		proxyList = nil

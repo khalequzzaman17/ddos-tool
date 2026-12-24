@@ -50,6 +50,10 @@ type MetricsSnapshot struct {
 	CFMitigated    int64          `json:"cf_mitigated,omitempty"`
 	CloudflareHits int64          `json:"cloudflare_hits,omitempty"`
 	Timeouts       int64          `json:"timeouts,omitempty"`
+	WAFTriggerSec  float64        `json:"waf_trigger_sec,omitempty"`
+	WAFTriggerRPS  float64        `json:"waf_trigger_rps,omitempty"`
+	WAFTriggerCode int            `json:"waf_trigger_code,omitempty"`
+	WAFRetryAfter  string         `json:"waf_retry_after,omitempty"`
 	Latency        LatencySummary `json:"latency"`
 }
 
@@ -73,6 +77,10 @@ type TestMetrics struct {
 	CFMitigated    int64
 	CloudflareHits int64
 	Timeouts       int64
+	wafTriggerSec  float64
+	wafTriggerRPS  float64
+	wafTriggerCode int
+	wafRetryAfter  string
 	latenciesMs    []float64
 	totalSeen      int64
 }
@@ -81,7 +89,12 @@ var (
 	liveMetrics = &TestMetrics{}
 	lastReport  *MetricsSnapshot
 	reportMu    sync.Mutex
+	slaBreached int32
 )
+
+func isSLABreached() bool {
+	return atomic.LoadInt32(&slaBreached) == 1
+}
 
 // resetLiveMetrics initializes counters for a new test run.
 func resetLiveMetrics(target, method string) {
@@ -92,8 +105,13 @@ func resetLiveMetrics(target, method string) {
 	liveMetrics.EndTime = time.Time{}
 	liveMetrics.latenciesMs = nil
 	liveMetrics.totalSeen = 0
+	liveMetrics.wafTriggerSec = 0
+	liveMetrics.wafTriggerRPS = 0
+	liveMetrics.wafTriggerCode = 0
+	liveMetrics.wafRetryAfter = ""
 	liveMetrics.mu.Unlock()
 
+	atomic.StoreInt32(&slaBreached, 0)
 	atomic.StoreInt64(&liveMetrics.PacketsSent, 0)
 	atomic.StoreInt64(&liveMetrics.BytesSent, 0)
 	atomic.StoreInt64(&liveMetrics.Errors, 0)
@@ -149,7 +167,7 @@ func recordHTTPStatus(code int) {
 	}
 }
 
-// recordHTTPResponse records status code and WAF/Cloudflare/rate-limit response headers.
+// recordHTTPResponse records status code and WAF/Cloudflare/rate-limit response headers + breaking point.
 func recordHTTPResponse(resp *http.Response) {
 	if resp == nil {
 		return
@@ -158,8 +176,24 @@ func recordHTTPResponse(resp *http.Response) {
 	if resp.Header.Get("Cf-Ray") != "" || strings.EqualFold(resp.Header.Get("Server"), "cloudflare") {
 		atomic.AddInt64(&liveMetrics.CloudflareHits, 1)
 	}
-	if resp.Header.Get("Cf-Mitigated") != "" {
+	cfMitigated := resp.Header.Get("Cf-Mitigated") != ""
+	if cfMitigated {
 		atomic.AddInt64(&liveMetrics.CFMitigated, 1)
+	}
+	if resp.StatusCode == 429 || resp.StatusCode == 403 || cfMitigated {
+		liveMetrics.mu.Lock()
+		if liveMetrics.wafTriggerCode == 0 {
+			dur := time.Since(liveMetrics.StartTime).Seconds()
+			if dur < 0.01 {
+				dur = 0.01
+			}
+			sent := atomic.LoadInt64(&liveMetrics.PacketsSent)
+			liveMetrics.wafTriggerSec = dur
+			liveMetrics.wafTriggerRPS = float64(sent) / dur
+			liveMetrics.wafTriggerCode = resp.StatusCode
+			liveMetrics.wafRetryAfter = resp.Header.Get("Retry-After")
+		}
+		liveMetrics.mu.Unlock()
 	}
 }
 
@@ -213,6 +247,10 @@ func snapshotLiveMetrics() MetricsSnapshot {
 		end = time.Now()
 	}
 	latSummary := computeLatencySummary(liveMetrics.latenciesMs)
+	wafSec := liveMetrics.wafTriggerSec
+	wafRPS := liveMetrics.wafTriggerRPS
+	wafCode := liveMetrics.wafTriggerCode
+	wafRetry := liveMetrics.wafRetryAfter
 	liveMetrics.mu.Unlock()
 
 	pkts := atomic.LoadInt64(&liveMetrics.PacketsSent)
@@ -244,6 +282,10 @@ func snapshotLiveMetrics() MetricsSnapshot {
 		CFMitigated:    atomic.LoadInt64(&liveMetrics.CFMitigated),
 		CloudflareHits: atomic.LoadInt64(&liveMetrics.CloudflareHits),
 		Timeouts:       atomic.LoadInt64(&liveMetrics.Timeouts),
+		WAFTriggerSec:  wafSec,
+		WAFTriggerRPS:  wafRPS,
+		WAFTriggerCode: wafCode,
+		WAFRetryAfter:  wafRetry,
 		Latency:     latSummary,
 	}
 }
@@ -276,6 +318,14 @@ func printMetricsSummary(snap MetricsSnapshot) {
 			snap.Status403, snap.Status429, snap.Status503, snap.CFMitigated, snap.CloudflareHits)
 		if snap.Status403+snap.Status429+snap.CFMitigated > 0 {
 			success("WAF / Rate-Limit / Challenge protection TRIGGERED during test.")
+			if snap.WAFTriggerCode > 0 {
+				retryPart := ""
+				if snap.WAFRetryAfter != "" {
+					retryPart = fmt.Sprintf(" | Retry-After: %s", snap.WAFRetryAfter)
+				}
+				fmt.Printf("  First WAF/RateLimit Trigger: HTTP %d at %.2fs (~%.1f RPS)%s\n",
+					snap.WAFTriggerCode, snap.WAFTriggerSec, snap.WAFTriggerRPS, retryPart)
+			}
 		} else {
 			warning("No 403/429/CF-Mitigated responses observed (requests passed through).")
 		}
@@ -291,11 +341,13 @@ func printMetricsSummary(snap MetricsSnapshot) {
 	fmt.Println("------------------------------------------------------------")
 }
 
-// RateLimiter enforces optional RPS/PPS limits, gradual ramp-up, and burst/spike cycles.
+// RateLimiter enforces optional RPS/PPS limits, gradual ramp-up, step-load, and burst/spike cycles.
 type RateLimiter struct {
 	mu               sync.Mutex
 	maxRPS           int
 	rampSeconds      int
+	stepRPS          int
+	stepIntervalSec  int
 	burstEnabled     bool
 	burstWindowSec   int
 	burstCooldownSec int
@@ -303,7 +355,7 @@ type RateLimiter struct {
 	lastGrant        time.Time
 }
 
-// NewRateLimiter creates a RateLimiter. maxRPS <= 0 means unlimited (unless burstEnabled throttles cooldown).
+// NewRateLimiter creates a RateLimiter. maxRPS <= 0 means unlimited (unless burstEnabled or stepRPS is set).
 func NewRateLimiter(maxRPS, rampSeconds int) *RateLimiter {
 	now := time.Now()
 	bw := config.BurstWindowSec
@@ -314,9 +366,15 @@ func NewRateLimiter(maxRPS, rampSeconds int) *RateLimiter {
 	if bc <= 0 {
 		bc = 10
 	}
+	si := config.StepIntervalSec
+	if config.StepRPS > 0 && si <= 0 {
+		si = 10
+	}
 	return &RateLimiter{
 		maxRPS:           maxRPS,
 		rampSeconds:      rampSeconds,
+		stepRPS:          config.StepRPS,
+		stepIntervalSec:  si,
 		burstEnabled:     config.BurstEnabled,
 		burstWindowSec:   bw,
 		burstCooldownSec: bc,
@@ -325,10 +383,17 @@ func NewRateLimiter(maxRPS, rampSeconds int) *RateLimiter {
 	}
 }
 
-// currentTargetRPS computes the effective rate at the current point in ramp-up and burst cycle.
+// currentTargetRPS computes the effective rate at the current point in ramp-up, step-load, and burst cycle.
 func (rl *RateLimiter) currentTargetRPS() float64 {
 	rate := float64(rl.maxRPS)
-	if rl.maxRPS > 0 && rl.rampSeconds > 0 {
+	if rl.stepRPS > 0 && rl.stepIntervalSec > 0 {
+		steps := int(time.Since(rl.startTime).Seconds()) / rl.stepIntervalSec
+		base := rl.maxRPS
+		if base <= 0 {
+			base = rl.stepRPS
+		}
+		rate = float64(base + steps*rl.stepRPS)
+	} else if rl.maxRPS > 0 && rl.rampSeconds > 0 {
 		elapsed := time.Since(rl.startTime).Seconds()
 		if elapsed < float64(rl.rampSeconds) {
 			factor := 0.10 + 0.90*(elapsed/float64(rl.rampSeconds))
@@ -356,7 +421,7 @@ func (rl *RateLimiter) currentTargetRPS() float64 {
 		}
 	}
 
-	if rl.maxRPS <= 0 {
+	if rl.maxRPS <= 0 && rl.stepRPS <= 0 {
 		return 0
 	}
 	return rate
@@ -425,7 +490,7 @@ func startTestContext(target, method string, durationSec int) (context.Context, 
 		}
 	}()
 
-	// Live dashboard goroutine
+	// Live dashboard (1s \r) or periodic CLI progress (5s newline)
 	if config.AutoRefresh {
 		go func() {
 			ticker := time.NewTicker(1 * time.Second)
@@ -440,6 +505,65 @@ func startTestContext(target, method string, durationSec int) (context.Context, 
 					snap := snapshotLiveMetrics()
 					fmt.Printf("\r%s[LIVE]%s %.0fs | Sent: %d | Rate: %.1f/s | Err: %d | p95: %.1fms   ",
 						colorCyan, colorReset, snap.DurationSec, snap.PacketsSent, snap.RPS, snap.Errors, snap.Latency.P95Ms)
+				}
+			}
+		}()
+	} else {
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-baseCtx.Done():
+					return
+				case <-doneCh:
+					return
+				case <-ticker.C:
+					snap := snapshotLiveMetrics()
+					fmt.Printf("%s[%.0fs]%s Sent: %d | RPS: %.1f | 2xx: %d | 429: %d | 5xx: %d | Err: %d | P95: %.1fms\n",
+						colorCyan, snap.DurationSec, colorReset,
+						snap.PacketsSent, snap.RPS, snap.Status2xx, snap.Status429, snap.Status5xx, snap.Errors, snap.Latency.P95Ms)
+				}
+			}
+		}()
+	}
+
+	// SLA threshold monitor (auto-stop when error rate or P95 latency exceeds configured limit)
+	if config.MaxErrorRate > 0 || config.MaxP95Ms > 0 {
+		go func() {
+			ticker := time.NewTicker(1 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-baseCtx.Done():
+					return
+				case <-doneCh:
+					return
+				case <-ticker.C:
+					snap := snapshotLiveMetrics()
+					if snap.DurationSec < 3 || snap.PacketsSent < 20 {
+						continue
+					}
+					if config.MaxErrorRate > 0 {
+						bad := snap.Errors + snap.Status5xx
+						errPct := (float64(bad) / float64(snap.PacketsSent)) * 100.0
+						if errPct >= config.MaxErrorRate {
+							warning(fmt.Sprintf("\n[!] SLA breached: error+5xx rate %.1f%% >= %.1f%% — stopping test early", errPct, config.MaxErrorRate))
+							addResult(fmt.Sprintf("SLA auto-stop: error+5xx rate %.1f%% >= %.1f%%", errPct, config.MaxErrorRate))
+							atomic.StoreInt32(&slaBreached, 1)
+							setStopped(true)
+							cancel()
+							return
+						}
+					}
+					if config.MaxP95Ms > 0 && snap.Latency.Count > 0 && snap.Latency.P95Ms >= config.MaxP95Ms {
+						warning(fmt.Sprintf("\n[!] SLA breached: P95 latency %.1fms >= %.1fms — stopping test early", snap.Latency.P95Ms, config.MaxP95Ms))
+						addResult(fmt.Sprintf("SLA auto-stop: P95 latency %.1fms >= %.1fms", snap.Latency.P95Ms, config.MaxP95Ms))
+						atomic.StoreInt32(&slaBreached, 1)
+						setStopped(true)
+						cancel()
+						return
+					}
 				}
 			}
 		}()

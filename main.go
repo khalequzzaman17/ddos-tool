@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"os/exec"
@@ -84,6 +85,15 @@ type Config struct {
 	BurstWindowSec    int               `json:"burst_window_sec"`
 	BurstCooldownSec  int               `json:"burst_cooldown_sec"`
 	ScenarioSpec      string            `json:"scenario_spec,omitempty"`
+	ConnectIP         string            `json:"connect_ip,omitempty"`
+	RequestBody       string            `json:"request_body,omitempty"`
+	StepRPS           int               `json:"step_rps,omitempty"`
+	StepIntervalSec   int               `json:"step_interval_sec,omitempty"`
+	MaxErrorRate      float64           `json:"max_error_rate,omitempty"`
+	MaxP95Ms          float64           `json:"max_p95_ms,omitempty"`
+	CookieJarEnabled  bool              `json:"cookie_jar_enabled,omitempty"`
+	ExpectStatus      int               `json:"expect_status,omitempty"`
+	ExpectText        string            `json:"expect_text,omitempty"`
 }
 
 // Global vars
@@ -878,7 +888,7 @@ func httpFlood(urlStr string, duration int) {
 	}
 
 	httpMethod := strings.ToUpper(strings.TrimSpace(config.HTTPMethod))
-	if httpMethod != http.MethodGet && httpMethod != http.MethodHead && httpMethod != http.MethodPost {
+	if httpMethod != http.MethodGet && httpMethod != http.MethodHead && httpMethod != http.MethodPost && httpMethod != http.MethodPut && httpMethod != http.MethodPatch {
 		httpMethod = http.MethodGet
 	}
 
@@ -944,11 +954,15 @@ func httpFlood(urlStr string, duration int) {
 			if useProxyPool {
 				client, usedProxy = getHTTPClientWithProxy()
 			}
-			defer func() {
-				if usedProxy != nil && client != nil && client != sharedClient {
-					client.CloseIdleConnections()
+			var workerJar http.CookieJar
+			if config.CookieJarEnabled {
+				if j, jerr := cookiejar.New(nil); jerr == nil {
+					workerJar = j
+					cloned := *client
+					cloned.Jar = workerJar
+					client = &cloned
 				}
-			}()
+			}
 
 			for ctx.Err() == nil && !isStopped() {
 				pauseMutex.Lock()
@@ -963,6 +977,15 @@ func httpFlood(urlStr string, duration int) {
 					break
 				}
 
+				if useProxyPool {
+					client, usedProxy = getHTTPClientWithProxy()
+					if workerJar != nil {
+						cloned := *client
+						cloned.Jar = workerJar
+						client = &cloned
+					}
+				}
+
 				t0 := time.Now()
 				seq := int(atomic.AddInt64(&requestCount, 1))
 				reqMethod := httpMethod
@@ -972,10 +995,16 @@ func httpFlood(urlStr string, duration int) {
 					reqMethod = step.Method
 					pathsForReq = []string{step.Path}
 				}
-				targetURL := buildHTTPTargetURL(urlStr, pathsForReq, config.CacheBust, seq)
+				targetURL := expandRequestTemplate(buildHTTPTargetURL(urlStr, pathsForReq, config.CacheBust, seq), seq)
 				var bodyReader io.Reader
-				if reqMethod == http.MethodPost {
-					bodyReader = strings.NewReader(fmt.Sprintf(`{"test":true,"seq":%d}`, seq))
+				if reqMethod == http.MethodPost || reqMethod == http.MethodPut || reqMethod == http.MethodPatch {
+					payload := config.RequestBody
+					if payload == "" {
+						payload = fmt.Sprintf(`{"test":true,"seq":%d}`, seq)
+					} else {
+						payload = expandRequestTemplate(payload, seq)
+					}
+					bodyReader = strings.NewReader(payload)
 				}
 				req, reqErr := http.NewRequestWithContext(ctx, reqMethod, targetURL, bodyReader)
 				var resp *http.Response
@@ -983,8 +1012,20 @@ func httpFlood(urlStr string, duration int) {
 				if reqErr != nil {
 					err = reqErr
 				} else {
-					if reqMethod == http.MethodPost {
+					if bodyReader != nil {
 						req.Header.Set("Content-Type", "application/json")
+						if workerJar != nil {
+							for _, ck := range workerJar.Cookies(req.URL) {
+								if strings.EqualFold(ck.Name, "XSRF-TOKEN") && ck.Value != "" {
+									if decoded, uerr := url.QueryUnescape(ck.Value); uerr == nil {
+										req.Header.Set("X-XSRF-TOKEN", decoded)
+									} else {
+										req.Header.Set("X-XSRF-TOKEN", ck.Value)
+									}
+									break
+								}
+							}
+						}
 					}
 					applyHTTPProfile(req, config.HTTPProfile, config.CustomUserAgent, seq)
 					for k, v := range config.CustomHeaders {
@@ -1001,9 +1042,24 @@ func httpFlood(urlStr string, duration int) {
 				if err == nil {
 					recordProxyResult(usedProxy, true)
 					recordHTTPResponse(resp)
-					io.Copy(io.Discard, resp.Body)
+					assertionFailed := false
+					if config.ExpectStatus > 0 && resp.StatusCode != config.ExpectStatus {
+						assertionFailed = true
+					}
+					if config.ExpectText != "" {
+						bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+						if !strings.Contains(string(bodyBytes), config.ExpectText) {
+							assertionFailed = true
+						}
+					} else {
+						io.Copy(io.Discard, resp.Body)
+					}
 					resp.Body.Close()
-				} else {
+					if assertionFailed {
+						atomic.AddInt64(&attackStats.Errors, 1)
+						atomic.AddInt64(&liveMetrics.Errors, 1)
+					}
+				} else if ctx.Err() == nil {
 					recordProxyResult(usedProxy, false)
 					atomic.AddInt64(&attackStats.Errors, 1)
 					atomic.AddInt64(&liveMetrics.Errors, 1)
@@ -1012,13 +1068,6 @@ func httpFlood(urlStr string, duration int) {
 					}
 				}
 				updateStats(1, 512)
-
-				if hasActiveProxies() {
-					if client != nil && client != sharedClient {
-						client.CloseIdleConnections()
-					}
-					client, usedProxy = getHTTPClientWithProxy()
-				}
 			}
 		}()
 	}

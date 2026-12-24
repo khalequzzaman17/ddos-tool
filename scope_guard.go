@@ -98,8 +98,13 @@ func isTargetAllowed(target string) (bool, string) {
 	// If target is a CIDR, check both network IP and broadcast/last IP for containment
 	trimmed := strings.TrimSpace(target)
 	if _, ipNet, err := net.ParseCIDR(trimmed); err == nil {
-		if !isIPInAllowlist(ipNet.IP, config.AllowedCIDRs, config.AllowPrivateOnly) {
-			return false, fmt.Sprintf("CIDR %s is not in AllowedCIDRs (and AllowPrivateOnly=%t)", trimmed, config.AllowPrivateOnly)
+		lastIP := make(net.IP, len(ipNet.IP))
+		for i := range ipNet.IP {
+			lastIP[i] = ipNet.IP[i] | ^ipNet.Mask[i]
+		}
+		if !isIPInAllowlist(ipNet.IP, config.AllowedCIDRs, config.AllowPrivateOnly) ||
+			!isIPInAllowlist(lastIP, config.AllowedCIDRs, config.AllowPrivateOnly) {
+			return false, fmt.Sprintf("CIDR %s is not fully within AllowedCIDRs (and AllowPrivateOnly=%t)", trimmed, config.AllowPrivateOnly)
 		}
 		return true, "CIDR allowed by Scope Guard"
 	}

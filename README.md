@@ -88,7 +88,7 @@ Passing flags runs `ddos-tool` directly without entering the interactive menu.
 | ---- | ------- | ----------- |
 | `-target` | `""` | Target IP, hostname, or URL |
 | `-cidr` | `""` | Target CIDR subnet (e.g. `192.168.1.0/24`) |
-| `-method` | `""` | `udp`, `udp-random`, `udp-spoof`, `tcp-syn`, `tcp-data`, `http`, `http2`, `ws`, `dns`, `scan`, `diag`, `cf-audit` |
+| `-method` | `""` | `udp`, `udp-random`, `udp-spoof`, `tcp-syn`, `tcp-data`, `http`, `http2`, `http3`, `ws`, `dns`, `tls-handshake`, `slow-http`, `slow-read`, `http-range`, `sse`, `grpc`, `icmp`, `graphql`, `smtp`, `ssh-kex`, `mixed`, `scan`, `diag`, `cf-audit`, `subenum`, `stack-detect`, `sec-audit` |
 | `-port` | `80` | Target port (`1-65535`) |
 | `-ports` | `common` | Port scan spec (`common`, `80,443`, or `1-1024`) |
 | `-duration` | `10` | Test duration in seconds |
@@ -104,7 +104,20 @@ Passing flags runs `ddos-tool` directly without entering the interactive menu.
 | `-agent-order` | `""` | Agent selection order: `random` (default) or `round-robin` |
 | `-list-agents` | `false` | List all available browser and bot agents and exit |
 | `-ua` | `""` | Custom User-Agent string when `-profile=custom` |
-| `-http-method` | `""` | HTTP method for `-method=http`: `GET`, `HEAD`, or `POST` |
+| `-http-method` | `""` | HTTP method for `-method=http/http2`: `GET`, `HEAD`, `POST`, `PUT`, or `PATCH` |
+| `-body` | `""` | Request body for POST/PUT/PATCH (supports `{{rand}}`, `{{num}}`, `{{ts}}`, `{{uuid}}`, `{{seq}}`) |
+| `-body-file` | `""` | Load request body from file |
+| `-connect-ip` | `""` | Pin TCP/TLS dial to an Origin IP while keeping `Host` & TLS SNI |
+| `-expect-status` | `0` | Assert expected HTTP status code (mismatches count as errors) |
+| `-expect-text` | `""` | Assert expected substring in response body |
+| `-preset` | `""` | Website/CMS preset: `auto`, `static`, `wordpress`, `woocommerce`, `laravel`, `dle`, `nextjs`, `drupal`, `joomla`, `cms` |
+| `-crawl-sitemap` | `false` | Crawl `robots.txt` / `sitemap.xml` to populate real target paths |
+| `-cookie-jar` | `false` | Enable per-worker `CookieJar` & `X-XSRF-TOKEN` header |
+| `-baseline` | `false` | Measure 5-request idle baseline latency before test and print degradation delta |
+| `-step-rps` | `0` | Step-load RPS increment per interval |
+| `-step-interval` | `10` | Step-load interval in seconds |
+| `-max-error-rate` | `0` | Auto-stop & exit non-zero when `(errors+5xx)% >= threshold` |
+| `-max-p95-ms` | `0` | Auto-stop & exit non-zero when P95 latency ms `>= threshold` |
 | `-cache-bust` | `false` | Append cache-busting query param (`?_cb=...`) on HTTP requests |
 | `-paths` | `""` | Comma-separated paths or path file for HTTP rotation (e.g. `/,/login,/api`) |
 | `-scenario` | `""` | Weighted HTTP scenario (e.g. `60:GET:/,30:GET:/api,10:POST:/login`) |
@@ -115,7 +128,21 @@ Passing flags runs `ddos-tool` directly without entering the interactive menu.
 | `-dns-type` | `A` | DNS record type (`A`, `AAAA`, `MX`, `TXT`, `NS`) when `-method=dns` |
 | `-cookie` | `""` | Cookie header value for HTTP requests |
 | `-header` | — | Custom HTTP header `'Key: Value'` (repeatable) |
-| `-proxy-file` | `""` | Load proxies from a `.txt` or `.json` file |
+| `-proxy-file` | `""` | Load proxies from a `.txt` or `.json` file (or URL) |
+| `-proxy-url` | `""` | Load proxies directly from an HTTP/HTTPS URL (`.txt` or `.json`) |
+| `-proxy-check` | `false` | Health-check loaded proxies, drop dead ones, and sort by lowest latency |
+| `-proxy-check-url` | `https://cp.cloudflare.com/generate_204` | Target URL for `-proxy-check` |
+| `-wordlist` | `""` | Custom subdomain wordlist file for `-method=subenum` |
+| `-no-passive` | `false` | Disable passive OSINT sources for `-method=subenum` |
+| `-no-bruteforce` | `false` | Disable DNS wordlist brute-force for `-method=subenum` |
+| `-probe-http` | `false` | Probe HTTP/HTTPS status, server, and title on discovered subdomains |
+| `-verify-origin` | `false` | Verify whether non-Cloudflare IPs serve the root domain directly |
+| `-max-depth` | `5` | Maximum active subdomain depth below target |
+| `-force` | `false` | Continue passive scan even if target domain returns `NXDOMAIN` |
+| `-targets-file` | `""` | Path to `.txt` file of target domains/URLs for batch execution |
+| `-json` | `false` | Print pure machine-readable JSON report to `stdout` (logs go to `stderr`) |
+| `-examples` | `false` | Print ready-to-copy CLI examples and exit |
+| `-diff-subdomains` | `""` | Compare two `subenum` JSON reports: `-diff-subdomains old.json,new.json` |
 | `-update-cf` | `false` | Force check & update Cloudflare IPv4/IPv6 CIDR cache file |
 | `-export` | `""` | Export report to file (`.json`, `.csv`, `.md`, `.html`, `.txt`) |
 | `-diff` | `""` | Compare two JSON reports: `-diff old.json,new.json` |

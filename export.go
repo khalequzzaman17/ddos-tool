@@ -12,13 +12,16 @@ import (
 	"time"
 )
 
-// FullTestReport aggregates metrics, port scan results, and event logs for export.
+// FullTestReport aggregates metrics, port scan results, subdomain/DNS results, and event logs for export.
 type FullTestReport struct {
-	GeneratedAt       time.Time        `json:"generated_at"`
-	ScopeGuardEnabled bool             `json:"scope_guard_enabled"`
-	Metrics           *MetricsSnapshot `json:"metrics,omitempty"`
-	PortScans         []PortScanResult `json:"port_scans,omitempty"`
-	Logs              []string         `json:"logs,omitempty"`
+	GeneratedAt       time.Time         `json:"generated_at"`
+	ScopeGuardEnabled bool              `json:"scope_guard_enabled"`
+	Metrics           *MetricsSnapshot  `json:"metrics,omitempty"`
+	PortScans         []PortScanResult  `json:"port_scans,omitempty"`
+	Subdomains        []SubdomainResult `json:"subdomains,omitempty"`
+	DNSRecords        []DNSRecordResult `json:"dns_records,omitempty"`
+	Stack             *StackReport      `json:"stack,omitempty"`
+	Logs              []string          `json:"logs,omitempty"`
 }
 
 func buildFullReport() FullTestReport {
@@ -35,6 +38,13 @@ func buildFullReport() FullTestReport {
 	copy(scans, lastScanResults)
 	scanResultsMu.Unlock()
 
+	subResultsMu.Lock()
+	subs := make([]SubdomainResult, len(lastSubdomainResults))
+	copy(subs, lastSubdomainResults)
+	dnsRecs := make([]DNSRecordResult, len(lastDNSRecords))
+	copy(dnsRecs, lastDNSRecords)
+	subResultsMu.Unlock()
+
 	resultMutex.Lock()
 	logs := make([]string, len(results))
 	copy(logs, results)
@@ -45,6 +55,9 @@ func buildFullReport() FullTestReport {
 		ScopeGuardEnabled: config.ScopeGuardEnabled,
 		Metrics:           mCopy,
 		PortScans:         scans,
+		Subdomains:        subs,
+		DNSRecords:        dnsRecs,
+		Stack:             lastStackReport,
 		Logs:              logs,
 	}
 }
@@ -90,6 +103,12 @@ func exportReport(filename string) error {
 		for _, ps := range report.PortScans {
 			_ = w.Write([]string{"PortScan", fmt.Sprintf("%s:%d", ps.Target, ps.Port), ps.Service, ps.Banner})
 		}
+		for _, sub := range report.Subdomains {
+			_ = w.Write([]string{"Subdomain", sub.Subdomain, strings.Join(sub.IPs, ";"), strings.Join(sub.Sources, ",")})
+		}
+		for _, rec := range report.DNSRecords {
+			_ = w.Write([]string{"DNSRecord", fmt.Sprintf("%s (%s)", rec.Name, rec.Type), rec.Value, strconv.FormatUint(uint64(rec.TTL), 10)})
+		}
 		for _, line := range report.Logs {
 			_ = w.Write([]string{"Log", line, "", ""})
 		}
@@ -128,6 +147,27 @@ func exportReport(filename string) error {
 			for _, ps := range report.PortScans {
 				escapedBanner := strings.ReplaceAll(ps.Banner, "|", "\\|")
 				sb.WriteString(fmt.Sprintf("| %s | %d | %s | %s |\n", ps.Target, ps.Port, ps.Service, escapedBanner))
+			}
+			sb.WriteString("\n")
+		}
+
+		if len(report.Subdomains) > 0 {
+			sb.WriteString("## Discovered Subdomains\n\n")
+			sb.WriteString("| Subdomain | IPs | Origin IPs | CNAMEs | Sources |\n| --- | --- | --- | --- | --- |\n")
+			for _, sub := range report.Subdomains {
+				sb.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s |\n",
+					sub.Subdomain, strings.Join(sub.IPs, ", "), strings.Join(sub.OriginIPs, ", "),
+					strings.Join(sub.CNAMEs, ", "), strings.Join(sub.Sources, ", ")))
+			}
+			sb.WriteString("\n")
+		}
+
+		if len(report.DNSRecords) > 0 {
+			sb.WriteString("## DNS Records\n\n")
+			sb.WriteString("| Type | Name | TTL | Value |\n| --- | --- | --- | --- |\n")
+			for _, rec := range report.DNSRecords {
+				escapedVal := strings.ReplaceAll(rec.Value, "|", "\\|")
+				sb.WriteString(fmt.Sprintf("| %s | %s | %d | %s |\n", rec.Type, rec.Name, rec.TTL, escapedVal))
 			}
 			sb.WriteString("\n")
 		}
@@ -174,6 +214,24 @@ func exportReport(filename string) error {
 			for _, ps := range report.PortScans {
 				sb.WriteString(fmt.Sprintf("<tr><td>%s</td><td>%d</td><td>%s</td><td>%s</td></tr>",
 					html.EscapeString(ps.Target), ps.Port, html.EscapeString(ps.Service), html.EscapeString(ps.Banner)))
+			}
+			sb.WriteString("</table>")
+		}
+		if len(report.Subdomains) > 0 {
+			sb.WriteString("<h2>Discovered Subdomains</h2><table><tr><th>Subdomain</th><th>IPs</th><th>Origin IPs</th><th>CNAMEs</th><th>Sources</th></tr>")
+			for _, sub := range report.Subdomains {
+				sb.WriteString(fmt.Sprintf("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>",
+					html.EscapeString(sub.Subdomain), html.EscapeString(strings.Join(sub.IPs, ", ")),
+					html.EscapeString(strings.Join(sub.OriginIPs, ", ")), html.EscapeString(strings.Join(sub.CNAMEs, ", ")),
+					html.EscapeString(strings.Join(sub.Sources, ", "))))
+			}
+			sb.WriteString("</table>")
+		}
+		if len(report.DNSRecords) > 0 {
+			sb.WriteString("<h2>DNS Records</h2><table><tr><th>Type</th><th>Name</th><th>TTL</th><th>Value</th></tr>")
+			for _, rec := range report.DNSRecords {
+				sb.WriteString(fmt.Sprintf("<tr><td>%s</td><td>%s</td><td>%d</td><td>%s</td></tr>",
+					html.EscapeString(rec.Type), html.EscapeString(rec.Name), rec.TTL, html.EscapeString(rec.Value)))
 			}
 			sb.WriteString("</table>")
 		}
@@ -235,6 +293,70 @@ func diffReports(oldPath, newPath string) error {
 	fmt.Printf("%-24s %-14d %-14d %+d\n", "HTTP 2xx", om.Status2xx, nm.Status2xx, nm.Status2xx-om.Status2xx)
 	fmt.Printf("%-24s %-14d %-14d %+d\n", "HTTP 403", om.Status403, nm.Status403, nm.Status403-om.Status403)
 	fmt.Printf("%-24s %-14d %-14d %+d\n", "HTTP 429", om.Status429, nm.Status429, nm.Status429-om.Status429)
+	return nil
+}
+
+// diffSubdomains compares two subenum JSON reports and highlights added, removed, and newly exposed Origin IPs.
+func diffSubdomains(oldPath, newPath string) error {
+	load := func(p string) (FullTestReport, error) {
+		var r FullTestReport
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return r, err
+		}
+		if err := json.Unmarshal(data, &r); err != nil {
+			return r, err
+		}
+		return r, nil
+	}
+	oldR, err := load(oldPath)
+	if err != nil {
+		return fmt.Errorf("failed to load %s: %w", oldPath, err)
+	}
+	newR, err := load(newPath)
+	if err != nil {
+		return fmt.Errorf("failed to load %s: %w", newPath, err)
+	}
+
+	oldMap := make(map[string]SubdomainResult, len(oldR.Subdomains))
+	for _, s := range oldR.Subdomains {
+		oldMap[s.Subdomain] = s
+	}
+	newMap := make(map[string]SubdomainResult, len(newR.Subdomains))
+	for _, s := range newR.Subdomains {
+		newMap[s.Subdomain] = s
+	}
+
+	var added, removed, newOrigin []SubdomainResult
+	for name, s := range newMap {
+		prev, ok := oldMap[name]
+		if !ok {
+			added = append(added, s)
+			if len(s.OriginIPs) > 0 {
+				newOrigin = append(newOrigin, s)
+			}
+		} else if len(prev.OriginIPs) == 0 && len(s.OriginIPs) > 0 {
+			newOrigin = append(newOrigin, s)
+		}
+	}
+	for name, s := range oldMap {
+		if _, ok := newMap[name]; !ok {
+			removed = append(removed, s)
+		}
+	}
+
+	printColor(colorCyan, fmt.Sprintf("\n🔍 Subdomain Diff: %s (%d) -> %s (%d)\n",
+		oldPath, len(oldR.Subdomains), newPath, len(newR.Subdomains)))
+	fmt.Printf("  Added: %d | Removed: %d | Newly Exposed Origin IPs: %d\n", len(added), len(removed), len(newOrigin))
+	for _, s := range added {
+		fmt.Printf("  %s[+]%s %s (IPs: %v)\n", colorGreen, colorReset, s.Subdomain, s.IPs)
+	}
+	for _, s := range removed {
+		fmt.Printf("  %s[-]%s %s\n", colorYellow, colorReset, s.Subdomain)
+	}
+	for _, s := range newOrigin {
+		warning(fmt.Sprintf("  ⚠️ New Direct/Origin IP on %s: %v", s.Subdomain, s.OriginIPs))
+	}
 	return nil
 }
 

@@ -74,6 +74,10 @@ func runDNSCheck(target string) {
 	} else {
 		warning(fmt.Sprintf("  No DMARC record found at _dmarc.%s", host))
 	}
+
+	// Full dynamic DNS enumeration (SOA, CAA, SRV, DS, DNSKEY, DKIM selectors, BIMI, MTA-STS, TLS-RPT, CNAME-delegated DMARC)
+	fullRecs := enumerateAllDNSRecords(host, nil)
+	printFullDNSRecords(host, fullRecs)
 }
 
 // runTLSCheck inspects the TLS handshake, cipher suite, and certificate expiry of host:port.
@@ -201,11 +205,12 @@ func extendedDiagnosticsMenu() {
 	printColor(colorPurple, "3. TLS/SSL Certificate & Cipher Check\n")
 	printColor(colorPurple, "4. Local Interfaces & ARP Neighbors\n")
 	printColor(colorPurple, "5. ☁️ Cloudflare & Origin Exposure Audit\n")
-	printColor(colorPurple, "6. 🔄 Force Refresh Cloudflare IP Ranges (ips-v4 / ips-v6)\n")
-	printColor(colorPurple, "7. Full Diagnostics Suite on Target\n")
-	printColor(colorPurple, "8. Back\n")
+	printColor(colorPurple, "6. 🔍 Subdomain Finder & Full DNS Enumerator (c99-style)\n")
+	printColor(colorPurple, "7. 🔄 Force Refresh Cloudflare IP Ranges (ips-v4 / ips-v6)\n")
+	printColor(colorPurple, "8. Full Diagnostics Suite on Target\n")
+	printColor(colorPurple, "9. Back\n")
 
-	choice := validateInt("Choice (1-8): ", 1, 8)
+	choice := validateInt("Choice (1-9): ", 1, 9)
 	switch choice {
 	case 1:
 		target := readLine("Target IP or Domain: ")
@@ -223,16 +228,29 @@ func extendedDiagnosticsMenu() {
 		target := readLine("Target Domain or URL: ")
 		runCloudflareAudit(target)
 	case 6:
+		target := readLine("Target Domain (e.g. example.com): ")
+		wl := readLine("Optional custom wordlist path (Enter for built-in): ")
+		runSubdomainFinder(target, SubdomainScanOptions{
+			WordlistPath: wl,
+			UsePassive:   true,
+			UseBrute:     true,
+			Threads:      config.ThreadCount,
+		})
+	case 7:
 		if err := ensureCloudflareCIDRs(true); err != nil {
 			errorMsg(err.Error())
 		}
-	case 7:
+	case 8:
 		target := readLine("Target Host or Domain: ")
 		runCloudflareAudit(target)
-		runDNSCheck(target)
+		runSubdomainFinder(target, SubdomainScanOptions{
+			UsePassive: true,
+			UseBrute:   true,
+			Threads:    config.ThreadCount,
+		})
 		runTLSCheck(target, 443)
 		networkDiagnostics(target)
-	case 8:
+	case 9:
 		return
 	}
 }

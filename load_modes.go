@@ -46,7 +46,7 @@ func parseWeightedScenario(spec string) ([]WeightedStep, error) {
 			return nil, fmt.Errorf("invalid weight in %q", part)
 		}
 		m := strings.ToUpper(strings.TrimSpace(fields[1]))
-		if m != http.MethodGet && m != http.MethodHead && m != http.MethodPost {
+		if m != http.MethodGet && m != http.MethodHead && m != http.MethodPost && m != http.MethodPut && m != http.MethodPatch {
 			return nil, fmt.Errorf("unsupported method %q in scenario", m)
 		}
 		p := strings.TrimSpace(fields[2])
@@ -82,6 +82,28 @@ func pickWeightedStep(steps []WeightedStep, seq int) WeightedStep {
 		}
 	}
 	return steps[len(steps)-1]
+}
+
+// expandRequestTemplate substitutes {{rand}}, {{num}}, {{ts}}, {{uuid}}, and {{seq}} placeholders.
+func expandRequestTemplate(tmpl string, seq int) string {
+	if !strings.Contains(tmpl, "{{") {
+		return tmpl
+	}
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	randHex := fmt.Sprintf("%x", b[:4])
+	uuid := fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], (b[6:8]), b[8:10], b[10:16])
+	num := int(binary.BigEndian.Uint32(b[:4]) % 1000000)
+	ts := strconv.FormatInt(time.Now().UnixMilli(), 10)
+
+	r := strings.NewReplacer(
+		"{{rand}}", randHex,
+		"{{uuid}}", uuid,
+		"{{num}}", strconv.Itoa(num),
+		"{{ts}}", ts,
+		"{{seq}}", strconv.Itoa(seq),
+	)
+	return r.Replace(tmpl)
 }
 
 // buildDNSQuery constructs a standard RFC 1035 UDP DNS query packet.
@@ -385,19 +407,19 @@ func http2StreamLoadTest(urlStr string, duration int) {
 	rl := NewRateLimiter(config.RateLimitRPS, config.RampUpSeconds)
 
 	// Constrain MaxConnsPerHost to force HTTP/2 stream multiplexing over a small pool
-	client := &http.Client{
-		Timeout: 6 * time.Second,
-		Transport: &http.Transport{
-			ForceAttemptHTTP2:   true,
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 4,
-			MaxConnsPerHost:     4,
-			IdleConnTimeout:     30 * time.Second,
-		},
+	directH2Client := &http.Client{
+		Timeout:   6 * time.Second,
+		Transport: buildHTTPTransport(nil, strings.TrimSpace(config.ConnectIP), 4),
+	}
+	useProxyPool := hasActiveProxies()
+
+	httpMethod := strings.ToUpper(strings.TrimSpace(config.HTTPMethod))
+	if httpMethod != http.MethodGet && httpMethod != http.MethodHead && httpMethod != http.MethodPost && httpMethod != http.MethodPut && httpMethod != http.MethodPatch {
+		httpMethod = http.MethodGet
 	}
 
-	info(fmt.Sprintf("⚡ HTTP/2 Multiplexed Stream Test started -> %s (streams/workers: %d, duration: %ds)",
-		urlStr, config.ThreadCount, duration))
+	info(fmt.Sprintf("⚡ HTTP/2 Multiplexed Stream Test started -> %s (method: %s, streams/workers: %d, proxies: %d, duration: %ds)",
+		urlStr, httpMethod, config.ThreadCount, len(proxyList), duration))
 	addResult(fmt.Sprintf("HTTP/2 Stream Test started: %s", urlStr))
 
 	workerCount := config.ThreadCount
@@ -426,11 +448,24 @@ func http2StreamLoadTest(urlStr string, duration int) {
 				}
 
 				n := int(atomic.AddInt64(&seq, 1))
-				targetURL := buildHTTPTargetURL(urlStr, config.TargetPaths, config.CacheBust, n)
-				req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+				targetURL := expandRequestTemplate(buildHTTPTargetURL(urlStr, config.TargetPaths, config.CacheBust, n), n)
+				var bodyReader io.Reader
+				if httpMethod == http.MethodPost || httpMethod == http.MethodPut || httpMethod == http.MethodPatch {
+					payload := config.RequestBody
+					if payload == "" {
+						payload = fmt.Sprintf(`{"test":true,"seq":%d}`, n)
+					} else {
+						payload = expandRequestTemplate(payload, n)
+					}
+					bodyReader = strings.NewReader(payload)
+				}
+				req, err := http.NewRequestWithContext(ctx, httpMethod, targetURL, bodyReader)
 				if err != nil {
 					atomic.AddInt64(&liveMetrics.Errors, 1)
 					continue
+				}
+				if bodyReader != nil {
+					req.Header.Set("Content-Type", "application/json")
 				}
 				applyHTTPProfile(req, config.HTTPProfile, config.CustomUserAgent, n)
 				for k, v := range config.CustomHeaders {
@@ -441,18 +476,26 @@ func http2StreamLoadTest(urlStr string, duration int) {
 					}
 				}
 
+				reqClient := directH2Client
+				var usedProxy *Proxy
+				if useProxyPool {
+					reqClient, usedProxy = getHTTPClientWithProxy()
+				}
+
 				t0 := time.Now()
-				resp, err := client.Do(req)
+				resp, err := reqClient.Do(req)
 				recordLatency(time.Since(t0))
 
 				if err == nil {
+					recordProxyResult(usedProxy, true)
 					if resp.ProtoMajor == 2 {
 						atomic.AddInt64(&h2Count, 1)
 					}
 					recordHTTPResponse(resp)
 					io.Copy(io.Discard, resp.Body)
 					resp.Body.Close()
-				} else {
+				} else if ctx.Err() == nil {
+					recordProxyResult(usedProxy, false)
 					atomic.AddInt64(&attackStats.Errors, 1)
 					atomic.AddInt64(&liveMetrics.Errors, 1)
 					if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
