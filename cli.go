@@ -79,6 +79,7 @@ func parseAndRunCLI() bool {
 	fs.Var(&headers, "header", "Custom HTTP header 'Key: Value' (repeatable)")
 	proxyFile := fs.String("proxy-file", "", "Load proxies from a .txt or .json file (or URL)")
 	proxyURL := fs.String("proxy-url", "", "Load proxies directly from an HTTP/HTTPS URL (.txt or .json)")
+	noProxy := fs.Bool("no-proxy", false, "Disable proxies for this run (ignores proxies in config.json)")
 	proxyCheck := fs.Bool("proxy-check", false, "Health-check loaded proxies, drop dead ones, and sort by lowest latency")
 	proxyCheckURL := fs.String("proxy-check-url", "https://cp.cloudflare.com/generate_204", "Target URL for -proxy-check")
 	updateCF := fs.Bool("update-cf", false, "Force check & update Cloudflare IPv4/IPv6 CIDR cache file")
@@ -303,6 +304,9 @@ func parseAndRunCLI() bool {
 		if *cookie != "" {
 			config.CustomHeaders["Cookie"] = *cookie
 		}
+	}
+	if *noProxy {
+		disableProxies()
 	}
 	if *proxyFile != "" {
 		if err := loadProxiesFromFile(*proxyFile); err != nil {

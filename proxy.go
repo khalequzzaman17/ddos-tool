@@ -589,16 +589,58 @@ func loadProxiesFromFile(filename string) error {
 	return nil
 }
 
+// disableProxies clears active proxies, closes cached proxy clients, and persists disabled state.
+func disableProxies() {
+	proxyMutex.Lock()
+	useProxy = false
+	proxyList = nil
+	proxyMutex.Unlock()
+
+	proxyClientMu.Lock()
+	for _, c := range proxyClientCache {
+		c.CloseIdleConnections()
+	}
+	proxyClientCache = make(map[string]*http.Client)
+	proxyClientMu.Unlock()
+
+	if len(config.ProxyList) > 0 {
+		config.ProxyList = nil
+		if activeConfigPath != "" {
+			_ = saveConfig(activeConfigPath)
+		}
+	}
+	info("Proxies disabled.")
+}
+
 // configureProxy shows the interactive proxy configuration menu.
 func configureProxy() {
+	proxyMutex.Lock()
+	active := useProxy && len(proxyList) > 0
+	count := len(proxyList)
+	proxyMutex.Unlock()
+
 	printColor(colorYellow, "\nProxy Configuration:\n")
+	if active {
+		printColor(colorGreen, fmt.Sprintf("Status: ENABLED (%d proxies active)\n", count))
+	} else {
+		printColor(colorRed, "Status: DISABLED (0 active proxies)\n")
+	}
 	printColor(colorYellow, "1. Auto-load from Proxifly\n")
 	printColor(colorYellow, "2. Manual proxy input\n")
 	printColor(colorYellow, "3. Load from file (.txt / .json)\n")
 	printColor(colorYellow, "4. Load from URL (http/https .txt / .json)\n")
-	printColor(colorYellow, "5. Disable proxies\n")
+	if active {
+		printColor(colorYellow, "5. Disable proxies\n")
+		printColor(colorYellow, "6. Back\n")
+	} else {
+		printColor(colorYellow, "5. Back\n")
+	}
 
-	choice := validateInt("Choice (1-5): ", 1, 5)
+	maxChoice := 5
+	if active {
+		maxChoice = 6
+	}
+	choice := validateInt(fmt.Sprintf("Choice (1-%d): ", maxChoice), 1, maxChoice)
 
 	switch choice {
 	case 1:
@@ -637,10 +679,12 @@ func configureProxy() {
 		}
 
 	case 5:
-		proxyMutex.Lock()
-		useProxy = false
-		proxyList = nil
-		proxyMutex.Unlock()
-		info("Proxies disabled.")
+		if active {
+			disableProxies()
+		}
+		return
+
+	case 6:
+		return
 	}
 }
