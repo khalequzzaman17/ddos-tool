@@ -1,7 +1,7 @@
 APP_NAME := ddos-tool
 BIN_DIR := bin
 
-.PHONY: all build build-all test vet clean
+.PHONY: all build build-all test vet docs clean
 
 all: vet test build
 
@@ -22,6 +22,10 @@ build-all:
 	GOOS=linux   GOARCH=amd64 go build -o $(BIN_DIR)/$(APP_NAME)-linux-amd64 .
 	GOOS=linux   GOARCH=arm64 go build -o $(BIN_DIR)/$(APP_NAME)-linux-arm64 .
 	GOOS=windows GOARCH=amd64 go build -o $(BIN_DIR)/$(APP_NAME)-windows-amd64.exe .
+
+docs:
+	@chmod +x scripts/generate_pdf.sh
+	@./scripts/generate_pdf.sh documentation.pdf
 
 clean:
 	rm -rf $(BIN_DIR)

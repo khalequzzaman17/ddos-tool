@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ddos-tool — Complete Feature & CLI Reference</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.5; max-width: 900px; margin: 24px auto; padding: 0 20px; font-size: 13px; }
+  h1 { color: #111827; border-bottom: 2px solid #2563eb; padding-bottom: 8px; font-size: 22px; }
+  h2 { color: #1e40af; margin-top: 22px; border-bottom: 1px solid #e5e7eb; padding-bottom: 4px; font-size: 16px; }
+  h3 { color: #374151; margin-top: 14px; font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0 16px 0; font-size: 12px; }
+  th, td { border: 1px solid #d1d5db; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background-color: #f3f4f6; font-weight: 600; }
+  code { background: #f3f4f6; padding: 1px 4px; border-radius: 3px; font-family: Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+  pre { background: #111827; color: #f9fafb; padding: 10px 12px; border-radius: 6px; overflow-x: auto; font-family: Menlo, Monaco, Consolas, monospace; font-size: 11px; line-height: 1.4; }
+  .badge { display: inline-block; background: #dbeafe; color: #1e40af; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .note { background: #eff6ff; border-left: 4px solid #2563eb; padding: 8px 12px; margin: 10px 0; }
+</style>
+</head>
+<body>
+
+<h1>ddos-tool — Complete Feature &amp; CLI Documentation</h1>
+<p><span class="badge">Pure Go CLI</span> &nbsp; <span class="badge">27 Methods</span> &nbsp; <span class="badge">Recon + L4/L7 Load Testing</span></p>
+<p><strong>ddos-tool</strong> is a standalone, zero-dependency Go CLI suite for authorized network reconnaissance, DNS/subdomain auditing, web stack &amp; security header inspection, and multi-protocol L4/L7 load &amp; stress testing.</p>
+
+<h2>1. Build &amp; Verification</h2>
+<pre>go build -o bin/ddos-tool .
+make build-all     # Cross-compile for darwin (arm64/amd64), linux (amd64/arm64), windows (amd64)
+go test -race ./...
+go vet ./...</pre>
+
+<h2>2. Reconnaissance, DNS &amp; Audit Methods</h2>
+<table>
+  <tr><th>Method</th><th>What It Does</th><th>How It Works &amp; Key Flags</th></tr>
+  <tr>
+    <td><code>subenum</code><br><small>(aliases: <code>subdomain</code>, <code>subfinder</code>)</small></td>
+    <td>c99-style Subdomain Finder &amp; Full Dynamic DNS Enumerator</td>
+    <td>
+      Validates any global TLD/ccTLD/IDN (including <code>.pp.ua</code>, <code>.com.bd</code>, <code>xn--*</code>) and checks DNS registration (<code>NXDOMAIN</code> detection; override with <code>-force</code>).<br>
+      Queries 6 passive OSINT sources (<code>crt.sh</code>, <code>HackerTarget</code>, <code>AnubisDB</code>, <code>AlienVault OTX</code>, <code>Wayback CDX</code>, <code>RapidDNS</code>) + wildcard-filtered recursive DNS brute-force up to <code>-max-depth</code> (default 5 levels, while keeping deeper passive hits).<br>
+      Enumerates <code>A</code>, <code>AAAA</code>, <code>CNAME</code>, <code>NS</code>, <code>MX</code>, <code>TXT/SPF</code>, <code>DMARC</code> (TXT &amp; CNAME-delegated), <code>DKIM</code> selectors, <code>BIMI</code>, <code>MTA-STS</code>, <code>TLS-RPT</code>, <code>SRV</code>, <code>SOA</code>, <code>CAA</code>, <code>DS</code>, <code>DNSKEY</code>.<br>
+      Flags: <code>-wordlist</code>, <code>-no-passive</code>, <code>-no-bruteforce</code>, <code>-probe-http</code>, <code>-verify-origin</code>, <code>-max-depth</code>, <code>-force</code>.
+    </td>
+  </tr>
+  <tr>
+    <td><code>cf-audit</code></td>
+    <td>Cloudflare &amp; Origin Exposure Audit</td>
+    <td>Compares resolved IPs against live Cloudflare IPv4/IPv6 CIDR ranges (<code>cloudflare_ips.json</code>), checks NS, MX origin leaks, and <code>Cf-Ray</code>/security headers.</td>
+  </tr>
+  <tr>
+    <td><code>stack-detect</code></td>
+    <td>Website / CMS Tech Stack Detector</td>
+    <td>Inspects HTTP headers, cookies, and HTML signatures to classify <code>WordPress</code>, <code>WooCommerce</code>, <code>Laravel</code>, <code>DLE (DataLife Engine)</code>, <code>Next.js</code>, <code>Drupal</code>, <code>Joomla</code>, <code>Generic PHP/CMS</code>, or <code>Static</code>, and recommends a <code>-preset</code>.</td>
+  </tr>
+  <tr>
+    <td><code>sec-audit</code></td>
+    <td>Web Security &amp; Header Audit</td>
+    <td>Audits <code>HSTS</code>, <code>CSP</code>, <code>X-Frame-Options</code>, <code>X-Content-Type-Options</code>, <code>Referrer-Policy</code>, <code>Permissions-Policy</code>, cookie flags (<code>HttpOnly</code>, <code>Secure</code>, <code>SameSite</code>), CORS reflection, and <code>OPTIONS Allow</code>.</td>
+  </tr>
+  <tr>
+    <td><code>scan</code></td>
+    <td>Concurrent TCP Port Scanner &amp; Banner Grabber</td>
+    <td>Scans <code>-ports common</code>, <code>80,443</code>, or <code>1-1024</code> and grabs service/TLS/HTTP banners.</td>
+  </tr>
+  <tr>
+    <td><code>diag</code></td>
+    <td>Full Network Diagnostics</td>
+    <td>Runs <code>cf-audit</code>, full DNS check, TLS/SSL certificate &amp; cipher inspection, and Ping/Traceroute.</td>
+  </tr>
+</table>
+
+<h2>3. L4 &amp; L7 Load / Stress-Testing Methods</h2>
+<table>
+  <tr><th>Method</th><th>Layer / Protocol</th><th>Description &amp; Purpose</th></tr>
+  <tr><td><code>http</code></td><td>L7 HTTP/1.1 &amp; HTTPS</td><td>High-concurrency flood with per-request proxy rotation, <code>-preset</code>, <code>-crawl-sitemap</code>, <code>-cookie-jar</code> (<code>X-XSRF-TOKEN</code>), <code>-body</code>/<code>-body-file</code> templates, <code>-scenario</code>, <code>-connect-ip</code>, and <code>-expect-status</code>/<code>-expect-text</code>.</td></tr>
+  <tr><td><code>http2</code></td><td>L7 HTTP/2</td><td>Multiplexed HTTP/2 streams over a constrained connection pool; supports proxies, <code>-connect-ip</code>, <code>-http-method</code>, and <code>-body</code>.</td></tr>
+  <tr><td><code>http3</code> / <code>quic</code></td><td>L4/L7 UDP QUIC</td><td>Sends 1200-byte RFC 9000 QUIC v1 Initial packets to UDP/443 endpoints.</td></tr>
+  <tr><td><code>ws</code></td><td>L7 WebSocket</td><td>Concurrent masked WebSocket frame load test (<code>ws://</code> / <code>wss://</code>).</td></tr>
+  <tr><td><code>tls-handshake</code></td><td>L4/L7 TLS 1.2/1.3</td><td>Rapid concurrent TLS handshakes with SNI &amp; <code>-connect-ip</code> to stress TLS termination CPU.</td></tr>
+  <tr><td><code>slow-http</code></td><td>L7 Connection Hold</td><td>Holds concurrent connections open and drips partial HTTP headers every 2s to test <code>worker_connections</code> &amp; header timeouts.</td></tr>
+  <tr><td><code>slow-read</code></td><td>L7 Slow-Read</td><td>Sends full HTTP requests with tiny 64B TCP receive buffers and reads slowly to test server send buffers.</td></tr>
+  <tr><td><code>http-range</code></td><td>L7 Byte-Range</td><td>Sends rotating <code>Range: bytes=...</code> requests to test CDN/origin partial-content I/O.</td></tr>
+  <tr><td><code>sse</code></td><td>L7 Server-Sent Events</td><td>Holds concurrent <code>Accept: text/event-stream</code> streaming connections.</td></tr>
+  <tr><td><code>grpc</code></td><td>L7 gRPC (HTTP/2)</td><td>Sends 5-byte length-prefixed <code>application/grpc</code> frames over HTTP/2.</td></tr>
+  <tr><td><code>graphql</code></td><td>L7 GraphQL</td><td>Concurrent GraphQL JSON <code>POST</code> queries with template support (<code>{{seq}}</code>, <code>{{rand}}</code>).</td></tr>
+  <tr><td><code>dns</code></td><td>L4/L7 UDP DNS</td><td>Concurrent RFC 1035 DNS queries (<code>-dns-domain</code>, <code>-dns-type A|AAAA|MX|TXT|NS</code>).</td></tr>
+  <tr><td><code>smtp</code></td><td>L4/L7 SMTP</td><td>Concurrent <code>EHLO</code> + <code>STARTTLS</code> + <code>QUIT</code> sessions on ports 25/587.</td></tr>
+  <tr><td><code>ssh-kex</code></td><td>L4/L7 SSH</td><td>Concurrent SSH banner exchanges on port 22 to test <code>MaxStartups</code> &amp; rate limits.</td></tr>
+  <tr><td><code>udp</code> / <code>udp-random</code> / <code>udp-spoof</code></td><td>L4 UDP</td><td>Fixed-size, random-payload, or source-spoofed UDP packet floods (supports <code>-cidr</code> subnet mode).</td></tr>
+  <tr><td><code>tcp-syn</code> / <code>tcp-data</code></td><td>L4 TCP</td><td>Multi-threaded TCP SYN connection flood or TCP payload stream flood.</td></tr>
+  <tr><td><code>icmp</code></td><td>L3/L4 ICMP</td><td>Raw ICMP Echo Request flood (requires <code>sudo</code>/<code>CAP_NET_RAW</code>) to test firewall ICMP rate limits.</td></tr>
+  <tr><td><code>mixed</code></td><td>Combined L4 + L7</td><td>Runs <code>http</code>, <code>tls-handshake</code>, and <code>tcp-data</code> concurrently against a target.</td></tr>
+</table>
+
+<h2>4. Traffic Shaping, Proxies, Presets &amp; CI/CD Automation</h2>
+<table>
+  <tr><th>Feature</th><th>Flags</th><th>Behavior</th></tr>
+  <tr>
+    <td><strong>Proxy URL, File &amp; Health Check</strong></td>
+    <td><code>-proxy-url</code>, <code>-proxy-file</code>, <code>-proxy-check</code>, <code>-proxy-check-url</code></td>
+    <td>Loads <code>.txt</code> or <code>.json</code> proxies from local files or HTTP/HTTPS URLs. <code>-proxy-check</code> concurrently probes all proxies, drops dead ones, sorts by lowest latency, and caches per-proxy HTTP clients for fast rotation + circuit-breaker failover.</td>
+  </tr>
+  <tr>
+    <td><strong>Website / CMS Presets &amp; Sitemap</strong></td>
+    <td><code>-preset &lt;name&gt;</code>, <code>-crawl-sitemap</code>, <code>-cookie-jar</code></td>
+    <td>Presets: <code>auto</code>, <code>static</code>, <code>wordpress</code>, <code>woocommerce</code>, <code>laravel</code>, <code>dle</code>, <code>nextjs</code>, <code>drupal</code>, <code>joomla</code>, <code>cms</code>. <code>-crawl-sitemap</code> parses <code>robots.txt</code> &amp; <code>sitemap.xml</code>. <code>-cookie-jar</code> keeps per-worker cookies and sets <code>X-XSRF-TOKEN</code>.</td>
+  </tr>
+  <tr>
+    <td><strong>Rate Limiting, Step-Load &amp; Burst</strong></td>
+    <td><code>-rps</code>, <code>-ramp</code>, <code>-step-rps</code>, <code>-step-interval</code>, <code>-burst</code></td>
+    <td>Enforces target RPS, linear ramp-up, step-load increments every N seconds, or burst/cooldown cycles.</td>
+  </tr>
+  <tr>
+    <td><strong>SLA Auto-Stop &amp; WAF Trigger</strong></td>
+    <td><code>-max-error-rate</code>, <code>-max-p95-ms</code>, <code>-baseline</code></td>
+    <td><code>-baseline</code> measures 5 idle requests and prints the under-load P50/P95 degradation ratio. Tracks first <code>429</code>/<code>403</code>/<code>Cf-Mitigated</code> breaking point. Stops early and exits with code <code>1</code> if SLA thresholds are breached.</td>
+  </tr>
+  <tr>
+    <td><strong>Reporting, Batch &amp; Diffing</strong></td>
+    <td><code>-json</code>, <code>-export</code>, <code>-targets-file</code>, <code>-diff</code>, <code>-diff-subdomains</code></td>
+    <td><code>-json</code> routes logs to <code>stderr</code> and outputs pure JSON to <code>stdout</code> (ready for <code>| jq</code>). Exports to <code>.json</code>, <code>.csv</code>, <code>.md</code>, <code>.html</code>, <code>.txt</code>.</td>
+  </tr>
+  <tr>
+    <td><strong>Scope Guard</strong></td>
+    <td><code>-scope-guard on|off</code>, <code>-allow</code>, <code>-dry-run</code></td>
+    <td>Restricts testing to private IPs or explicitly allowlisted CIDRs/hosts.</td>
+  </tr>
+</table>
+
+<h2>5. Ready-to-Use CLI Examples</h2>
+<pre># 1. Full c99-style Subdomain Finder + HTTP Probe + Origin Verification + JSON Export
+./bin/ddos-tool -target example.com -method subenum -probe-http -verify-origin -export subs.json -yes
+
+# 2. Compare two subdomain scans for new subdomains or newly exposed Origin IPs
+./bin/ddos-tool -diff-subdomains old.json,new.json
+
+# 3. Detect Website/CMS Stack &amp; Audit Security Headers (pure JSON output)
+./bin/ddos-tool -target https://example.com -method stack-detect -json -yes 2&gt;/dev/null | jq .
+./bin/ddos-tool -target https://example.com -method sec-audit -yes
+
+# 4. Load Proxies from URL, Health-Check, and Run CMS Preset Load Test
+./bin/ddos-tool -target https://example.com -method http -preset auto -crawl-sitemap -cookie-jar \
+  -proxy-url https://example.com/proxies.txt -proxy-check -baseline -duration 30 -yes
+
+# 5. Origin IP Pinning + Dynamic POST Template + Step-Load + SLA Auto-Stop
+./bin/ddos-tool -target https://example.com -method http -http-method POST \
+  -body '{"id":"{{uuid}}","n":{{num}}}' -connect-ip 203.0.113.10 \
+  -rps 50 -step-rps 50 -step-interval 10 -max-error-rate 25 -max-p95-ms 1500 -duration 60 -yes
+
+# 6. Batch Scan Multiple Domains from File
+./bin/ddos-tool -targets-file domains.txt -method subenum -json -yes 2&gt;/dev/null &gt; all_domains.json</pre>
+
+<div class="note">
+  <strong>Authorized Use Only:</strong> Always obtain explicit authorization before running active scans or load tests against any target. Use <code>-dry-run</code> and <code>-scope-guard on</code> to verify plans before sending traffic.
+</div>
+
+</body>
+</html>
