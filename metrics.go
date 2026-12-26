@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -528,8 +529,19 @@ func startTestContext(target, method string, durationSec int) (context.Context, 
 					return
 				case <-ticker.C:
 					snap := snapshotLiveMetrics()
-					fmt.Printf("\r%s[LIVE]%s %.0fs | Sent: %d | Rate: %.1f/s | Err: %d | p95: %.1fms   ",
-						colorCyan, colorReset, snap.DurationSec, snap.PacketsSent, snap.RPS, snap.Errors, snap.Latency.P95Ms)
+					var ms runtime.MemStats
+					runtime.ReadMemStats(&ms)
+					heapMB := float64(ms.HeapAlloc) / (1024 * 1024)
+					sockWarn := atomic.LoadInt64(&socketExhaustionCount)
+					if sockWarn > 0 {
+						fmt.Printf("\r%s[LIVE]%s %.0fs | Sent: %d | Rate: %.1f/s | Err: %d | p95: %.1fms | G:%d Heap:%.1fMB SockWarn:%d   ",
+							colorCyan, colorReset, snap.DurationSec, snap.PacketsSent, snap.RPS, snap.Errors, snap.Latency.P95Ms,
+							runtime.NumGoroutine(), heapMB, sockWarn)
+					} else {
+						fmt.Printf("\r%s[LIVE]%s %.0fs | Sent: %d | Rate: %.1f/s | Err: %d | p95: %.1fms | G:%d Heap:%.1fMB   ",
+							colorCyan, colorReset, snap.DurationSec, snap.PacketsSent, snap.RPS, snap.Errors, snap.Latency.P95Ms,
+							runtime.NumGoroutine(), heapMB)
+					}
 				}
 			}
 		}()

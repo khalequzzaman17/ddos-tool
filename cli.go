@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -19,6 +20,8 @@ func (h *headerList) Set(val string) error {
 	return nil
 }
 
+const appVersion = "2.1.0"
+
 // parseAndRunCLI checks for non-interactive CLI flags.
 // Returns true if a CLI action was executed (or dry-run printed) and main should exit.
 func parseAndRunCLI() bool {
@@ -27,6 +30,7 @@ func parseAndRunCLI() bool {
 	}
 
 	fs := flag.NewFlagSet("ddos-tool", flag.ContinueOnError)
+	versionFlag := fs.Bool("version", false, "Print version and build info")
 	configFile := fs.String("config", "config.json", "Path to client config JSON file")
 	target := fs.String("target", "", "Target IP, hostname, or URL")
 	cidr := fs.String("cidr", "", "Target CIDR subnet (e.g. 192.168.1.0/24)")
@@ -114,6 +118,11 @@ func parseAndRunCLI() bool {
 
 	if *examplesFlag {
 		printCLIExamples()
+		return true
+	}
+
+	if *versionFlag {
+		fmt.Printf("ddos-tool v%s (%s/%s, %s)\n", appVersion, runtime.GOOS, runtime.GOARCH, runtime.Version())
 		return true
 	}
 

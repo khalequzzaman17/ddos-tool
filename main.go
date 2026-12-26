@@ -1559,11 +1559,17 @@ func startAttack() {
 		printColor(colorBlue, "7. DNS Query Load Test (ns1/ns2 / Local DNS)\n")
 		printColor(colorBlue, "8. WebSocket Load Test (ws:// / wss://)\n")
 		printColor(colorBlue, "9. HTTP/2 Multiplexed Stream Test\n")
-		printColor(colorBlue, "10. Back to Main Menu\n")
+		printColor(colorBlue, "10. More Protocols (HTTP/3, TLS, Slow-HTTP, gRPC, GraphQL, SSE, ICMP, Mixed...)\n")
+		printColor(colorBlue, "11. Back to Main Menu\n")
 
-		method := validateInt("Select method (1-10): ", 1, 10)
-		if method == 10 {
+		method := validateInt("Select method (1-11): ", 1, 11)
+		if method == 11 {
 			return
+		}
+
+		if method == 10 {
+			moreProtocolsMenu()
+			continue
 		}
 
 		if method == 7 {
@@ -1637,8 +1643,16 @@ func startAttack() {
 			config.BurstEnabled = strings.ToLower(burstInput) == "y" || strings.ToLower(burstInput) == "yes"
 
 			selectHTTPProfileMenu()
+			baseInput := strings.ToLower(strings.TrimSpace(readLine("Run pre-flight baseline latency probe? (y/n): ")))
+			var idleP50, idleP95 float64
+			if baseInput == "y" || baseInput == "yes" {
+				idleP50, idleP95 = measureBaseline(urlStr)
+			}
 			printPreFlightSummary()
 			httpFlood(urlStr, duration)
+			if idleP95 > 0 {
+				printBaselineDelta(idleP50, idleP95)
+			}
 			continue
 		}
 
@@ -1691,6 +1705,107 @@ func startAttack() {
 			packetSize := validateInt("Packet size (bytes): ", 1, 65500)
 			printPreFlightSummary()
 			tcpDataFloodMulti(ip, port, duration, packetSize)
+		}
+	}
+}
+
+func moreProtocolsMenu() {
+	for {
+		printColor(colorBlue, "\n=== Extended L4/L7 Protocol Load Tests ===\n")
+		printColor(colorBlue, "1. HTTP/3 QUIC Initial Probes\n")
+		printColor(colorBlue, "2. TLS Handshake Flood\n")
+		printColor(colorBlue, "3. Slow-HTTP (Connection Hold)\n")
+		printColor(colorBlue, "4. Slow-Read (Small-Window Read)\n")
+		printColor(colorBlue, "5. HTTP Byte-Range Flood\n")
+		printColor(colorBlue, "6. SSE (Server-Sent Events) Load Test\n")
+		printColor(colorBlue, "7. gRPC (HTTP/2) Load Test\n")
+		printColor(colorBlue, "8. GraphQL Load Test\n")
+		printColor(colorBlue, "9. SMTP Load Test\n")
+		printColor(colorBlue, "10. SSH Banner/KEX Load Test\n")
+		printColor(colorBlue, "11. ICMP Echo Load Test\n")
+		printColor(colorBlue, "12. Mixed L4+L7 Combined Load Test\n")
+		printColor(colorBlue, "13. Back to Attack Menu\n")
+
+		choice := validateInt("Select protocol (1-13): ", 1, 13)
+		if choice == 13 {
+			return
+		}
+
+		ensureHTTP := func(raw string) string {
+			if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+				return "https://" + raw
+			}
+			return raw
+		}
+
+		switch choice {
+		case 1:
+			target := readLine("Target Host or Domain: ")
+			port := validateInt("QUIC Port (usually 443): ", 1, 65535)
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			quicInitialLoadTest(target, port, duration)
+		case 2:
+			target := readLine("Target Host or Domain: ")
+			port := validateInt("TLS Port (usually 443): ", 1, 65535)
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			tlsHandshakeLoadTest(target, port, duration)
+		case 3:
+			u := ensureHTTP(readLine("Target URL or Domain: "))
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			slowHTTPLoadTest(u, duration)
+		case 4:
+			u := ensureHTTP(readLine("Target URL or Domain: "))
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			slowReadLoadTest(u, duration)
+		case 5:
+			u := ensureHTTP(readLine("Target URL or Domain: "))
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			httpRangeLoadTest(u, duration)
+		case 6:
+			u := ensureHTTP(readLine("Target URL or Domain: "))
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			sseLoadTest(u, duration)
+		case 7:
+			u := ensureHTTP(readLine("Target URL or Domain: "))
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			grpcLoadTest(u, duration)
+		case 8:
+			u := ensureHTTP(readLine("Target URL or Domain: "))
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			graphqlLoadTest(u, duration)
+		case 9:
+			target := readLine("Target Host or IP: ")
+			port := validateInt("SMTP Port (25/587/465): ", 1, 65535)
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			smtpLoadTest(target, port, duration)
+		case 10:
+			target := readLine("Target Host or IP: ")
+			port := validateInt("SSH Port (usually 22): ", 1, 65535)
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			sshKexLoadTest(target, port, duration)
+		case 11:
+			target := readLine("Target Host or IP: ")
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			packetSize := validateInt("Payload size (bytes, 1-1400): ", 1, 1400)
+			printPreFlightSummary()
+			icmpLoadTest(target, duration, packetSize)
+		case 12:
+			target := readLine("Target Host or Domain: ")
+			port := validateInt("Port (usually 443 or 80): ", 1, 65535)
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			packetSize := validateInt("L4 packet size (bytes, 1-65500): ", 1, 65500)
+			printPreFlightSummary()
+			mixedLoadTest(target, port, duration, packetSize)
 		}
 	}
 }

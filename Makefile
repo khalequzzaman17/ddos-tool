@@ -6,7 +6,12 @@ BIN_DIR := bin
 all: vet test build
 
 test:
-	go test -race -v ./...
+	@if ls *_test.go >/dev/null 2>&1; then \
+		go test -race -v ./...; \
+	else \
+		echo "No *_test.go files present; running go vet ./... && go build ./..."; \
+		go vet ./... && go build ./...; \
+	fi
 
 vet:
 	go vet ./...

@@ -43,7 +43,8 @@ The project is intended only for **authorized penetration testing, security rese
 * **Port Scanner & Banner Grabber**: concurrent port scanning (`common`, `80,443`, or `1-1024`) with service identification (including cPanel, WHM, Webmail, DirectAdmin, CyberPanel, Webuzo, Plesk, Webmin, databases, and common infra ports) and banner grabbing
 * **Extended Network Diagnostics**: Ping, Traceroute, DNS & Reverse DNS, TLS/SSL certificate & cipher inspection, local interfaces & ARP neighbors, and **Cloudflare & Origin Exposure Audit**
 * **HTTP Request Profiles**: built-in catalog of browser, SEO crawler, AI/LLM bot, and social/monitoring User-Agents (`random` or `round-robin` order, or custom UA)
-* **Live Metrics & Latency Percentiles**: tracks RPS/PPS, Mbps, errors, timeouts, HTTP status codes (`2xx`/`3xx`/`4xx`/`5xx`, `403`, `429`, `503`), Cloudflare hits/mitigations, and `min`/`avg`/`p50`/`p95`/`p99`/`max` latency
+* **Live Metrics, Generator Health & Latency Percentiles**: tracks RPS/PPS, Mbps, errors, timeouts, HTTP status codes (`2xx`/`3xx`/`4xx`/`5xx`, `403`, `429`, `503`), Cloudflare hits/mitigations, `min`/`avg`/`p50`/`p95`/`p99`/`max` latency, and live goroutine/heap/socket-warning telemetry
+* **Full Protocol Coverage in Both CLI & Interactive Modes**: `More Protocols` interactive sub-menu (`HTTP/3`, `TLS Handshake`, `Slow-HTTP`, `Slow-Read`, `HTTP-Range`, `SSE`, `gRPC`, `GraphQL`, `SMTP`, `SSH-KEX`, `ICMP`, `Mixed`), optional interactive baseline latency probe, and `-version` CLI flag
 * **Multi-Format Export & Report Diff**: export results to `.txt`, `.json`, `.csv`, `.md`, or `.html`, and compare two JSON reports with `-diff old.json,new.json`
 
 ---
