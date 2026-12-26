@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"strconv"
 	"strings"
@@ -881,7 +882,7 @@ func httpFlood(urlStr string, duration int) {
 				case <-ticker.C:
 					if config.AutoRefresh {
 						info("Refreshing proxy list...")
-						if err := updateProxyList(protocolType); err != nil {
+						if err := refreshActiveProxies(); err != nil {
 							errorMsg(fmt.Sprintf("Proxy refresh failed: %v", err))
 						}
 					}
@@ -1422,22 +1423,92 @@ func systemInfo() {
 // ============ INPUT VALIDATION ============
 
 var (
-	stdinReader = bufio.NewReader(os.Stdin)
-	stdinMu     sync.Mutex
+	stdinLineCh = make(chan string)
+	ctrlCCh     = make(chan struct{}, 1)
+	stdinOnce   sync.Once
 )
 
-// readLine reads a full trimmed line from stdin (safely supporting spaces and empty input).
+func initInteractiveInput() {
+	stdinOnce.Do(func() {
+		go func() {
+			reader := bufio.NewReader(os.Stdin)
+			for {
+				line, err := reader.ReadString('\n')
+				if err != nil && line == "" {
+					close(stdinLineCh)
+					return
+				}
+				stdinLineCh <- line
+			}
+		}()
+
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt)
+		go func() {
+			for range sigCh {
+				if isTestActive() {
+					continue
+				}
+				select {
+				case ctrlCCh <- struct{}{}:
+				default:
+				}
+			}
+		}()
+	})
+}
+
+func confirmCtrlCExit() bool {
+	for {
+		select {
+		case <-ctrlCCh:
+		default:
+		}
+		fmt.Print(colorYellow + "\n[!] Ctrl+C detected! Are you sure you want to terminate the program? (y/yes to exit, n/no to continue): " + colorReset)
+		select {
+		case line, ok := <-stdinLineCh:
+			if !ok {
+				return true
+			}
+			ans := strings.ToLower(strings.TrimSpace(line))
+			switch ans {
+			case "y", "yes":
+				printColor(colorRed, "\nExiting...\n")
+				return true
+			case "n", "no", "":
+				printColor(colorGreen, "Continuing...\n")
+				return false
+			default:
+				warning("Please type 'yes'/'y' to exit or 'no'/'n' to continue.")
+			}
+		case <-ctrlCCh:
+			continue
+		}
+	}
+}
+
+// readLine reads a full trimmed line from stdin (supporting spaces, empty input, and Ctrl+C confirmation).
 func readLine(prompt string) string {
+	initInteractiveInput()
 	if prompt != "" {
 		fmt.Print(colorBlue + prompt + colorReset)
 	}
-	stdinMu.Lock()
-	defer stdinMu.Unlock()
-	line, err := stdinReader.ReadString('\n')
-	if err != nil && line == "" {
-		return ""
+	for {
+		select {
+		case line, ok := <-stdinLineCh:
+			if !ok {
+				return ""
+			}
+			return strings.TrimSpace(line)
+		case <-ctrlCCh:
+			if confirmCtrlCExit() {
+				os.Exit(0)
+			}
+			if prompt != "" {
+				fmt.Print(colorBlue + prompt + colorReset)
+			}
+		}
 	}
-	return strings.TrimSpace(line)
 }
 
 func validateInt(prompt string, minVal, maxVal int) int {
@@ -1477,141 +1548,150 @@ func validateFloat(prompt string, minVal float64) float64 {
 // ============ MENU FUNCTIONS ============
 
 func startAttack() {
-	printColor(colorBlue, "\n=== Attack / Load Test Configuration ===\n")
-	printColor(colorBlue, "1. UDP Flood\n")
-	printColor(colorBlue, "2. TCP SYN Flood\n")
-	printColor(colorBlue, "3. TCP Data Flood\n")
-	printColor(colorBlue, "4. HTTP Flood (Domain/URL, Profiles, Weighted Scenario)\n")
-	printColor(colorBlue, "5. UDP Spoof Flood\n")
-	printColor(colorBlue, "6. Multi-Target Attack\n")
-	printColor(colorBlue, "7. DNS Query Load Test (ns1/ns2 / Local DNS)\n")
-	printColor(colorBlue, "8. WebSocket Load Test (ws:// / wss://)\n")
-	printColor(colorBlue, "9. HTTP/2 Multiplexed Stream Test\n")
+	for {
+		printColor(colorBlue, "\n=== Attack / Load Test Configuration ===\n")
+		printColor(colorBlue, "1. UDP Flood\n")
+		printColor(colorBlue, "2. TCP SYN Flood\n")
+		printColor(colorBlue, "3. TCP Data Flood\n")
+		printColor(colorBlue, "4. HTTP Flood (Domain/URL, Profiles, Weighted Scenario)\n")
+		printColor(colorBlue, "5. UDP Spoof Flood\n")
+		printColor(colorBlue, "6. Multi-Target Attack\n")
+		printColor(colorBlue, "7. DNS Query Load Test (ns1/ns2 / Local DNS)\n")
+		printColor(colorBlue, "8. WebSocket Load Test (ws:// / wss://)\n")
+		printColor(colorBlue, "9. HTTP/2 Multiplexed Stream Test\n")
+		printColor(colorBlue, "10. Back to Main Menu\n")
 
-	method := validateInt("Select method (1-9): ", 1, 9)
-
-	if method == 7 {
-		server := readLine("DNS Server IP or Domain (e.g. 127.0.0.1 or ns1.example.com): ")
-		port := validateInt("DNS Port (usually 53): ", 1, 65535)
-		qDomain := readLine("Domain to query (e.g. example.com): ")
-		qType := readLine("Query Type (A, AAAA, MX, TXT, NS — default A): ")
-		if qType == "" {
-			qType = "A"
-		}
-		duration := int(validateFloat("Duration (seconds): ", 1))
-		dnsQueryLoadTest(server, port, qDomain, qType, duration)
-		return
-	}
-
-	if method == 8 {
-		wsURL := readLine("WebSocket URL (e.g. wss://example.com/ws or ws://localhost:8080/ws): ")
-		if !strings.HasPrefix(wsURL, "ws://") && !strings.HasPrefix(wsURL, "wss://") {
-			wsURL = "wss://" + wsURL
-		}
-		duration := int(validateFloat("Duration (seconds): ", 1))
-		webSocketLoadTest(wsURL, duration)
-		return
-	}
-
-	if method == 9 {
-		urlStr := readLine("HTTPS URL or Domain (e.g. https://example.com): ")
-		if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
-			urlStr = "https://" + urlStr
-		}
-		duration := int(validateFloat("Duration (seconds): ", 1))
-		selectHTTPProfileMenu()
-		http2StreamLoadTest(urlStr, duration)
-		return
-	}
-
-	if method == 4 {
-		urlStr := readLine("Target URL or Domain (no IP needed, e.g. https://example.com): ")
-		if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
-			urlStr = "https://" + urlStr
-		}
-		duration := int(validateFloat("Duration (seconds): ", 1))
-
-		mChoice := readLine("HTTP Method: 1. GET (default)  2. HEAD  3. POST: ")
-		switch mChoice {
-		case "2":
-			config.HTTPMethod = http.MethodHead
-		case "3":
-			config.HTTPMethod = http.MethodPost
-		default:
-			config.HTTPMethod = http.MethodGet
-		}
-
-		cbChoice := readLine("Enable Cache-Busting query (?_cb=...) to bypass edge cache? (y/n): ")
-		config.CacheBust = strings.ToLower(cbChoice) == "y" || strings.ToLower(cbChoice) == "yes"
-
-		pathsInput := readLine("Optional Paths to rotate (comma-separated, e.g. /,/login,/api/health or Enter to skip): ")
-		if parsedPaths, err := parsePathsSpec(pathsInput); err == nil && len(parsedPaths) > 0 {
-			config.TargetPaths = parsedPaths
-		} else {
-			config.TargetPaths = nil
-		}
-
-		scenInput := readLine("Optional Weighted Scenario (e.g. 60:GET:/,30:GET:/api,10:POST:/login or Enter to skip): ")
-		config.ScenarioSpec = strings.TrimSpace(scenInput)
-
-		burstInput := readLine("Enable Burst/Spike mode? (y/n): ")
-		config.BurstEnabled = strings.ToLower(burstInput) == "y" || strings.ToLower(burstInput) == "yes"
-
-		selectHTTPProfileMenu()
-		printPreFlightSummary()
-		httpFlood(urlStr, duration)
-		return
-	}
-
-	if method == 6 {
-		targetStr := readLine("Target IPs or Domains (comma separated): ")
-		rawTargets := strings.Split(targetStr, ",")
-		var targets []string
-		for _, t := range rawTargets {
-			resolved, err := resolveTargetToIP(t)
-			if err != nil {
-				errorMsg(err.Error())
-				continue
-			}
-			targets = append(targets, resolved)
-		}
-		if len(targets) == 0 {
-			errorMsg("No valid targets to test.")
+		method := validateInt("Select method (1-10): ", 1, 10)
+		if method == 10 {
 			return
 		}
+
+		if method == 7 {
+			server := readLine("DNS Server IP or Domain (e.g. 127.0.0.1 or ns1.example.com): ")
+			port := validateInt("DNS Port (usually 53): ", 1, 65535)
+			qDomain := readLine("Domain to query (e.g. example.com): ")
+			qType := readLine("Query Type (A, AAAA, MX, TXT, NS — default A): ")
+			if qType == "" {
+				qType = "A"
+			}
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			dnsQueryLoadTest(server, port, qDomain, qType, duration)
+			continue
+		}
+
+		if method == 8 {
+			wsURL := readLine("WebSocket URL (e.g. wss://example.com/ws or ws://localhost:8080/ws): ")
+			if !strings.HasPrefix(wsURL, "ws://") && !strings.HasPrefix(wsURL, "wss://") {
+				wsURL = "wss://" + wsURL
+			}
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			printPreFlightSummary()
+			webSocketLoadTest(wsURL, duration)
+			continue
+		}
+
+		if method == 9 {
+			urlStr := readLine("HTTPS URL or Domain (e.g. https://example.com): ")
+			if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
+				urlStr = "https://" + urlStr
+			}
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			selectHTTPProfileMenu()
+			printPreFlightSummary()
+			http2StreamLoadTest(urlStr, duration)
+			continue
+		}
+
+		if method == 4 {
+			urlStr := readLine("Target URL or Domain (no IP needed, e.g. https://example.com): ")
+			if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
+				urlStr = "https://" + urlStr
+			}
+			duration := int(validateFloat("Duration (seconds): ", 1))
+
+			mChoice := readLine("HTTP Method: 1. GET (default)  2. HEAD  3. POST: ")
+			switch mChoice {
+			case "2":
+				config.HTTPMethod = http.MethodHead
+			case "3":
+				config.HTTPMethod = http.MethodPost
+			default:
+				config.HTTPMethod = http.MethodGet
+			}
+
+			cbChoice := readLine("Enable Cache-Busting query (?_cb=...) to bypass edge cache? (y/n): ")
+			config.CacheBust = strings.ToLower(cbChoice) == "y" || strings.ToLower(cbChoice) == "yes"
+
+			pathsInput := readLine("Optional Paths to rotate (comma-separated, e.g. /,/login,/api/health or Enter to skip): ")
+			if parsedPaths, err := parsePathsSpec(pathsInput); err == nil && len(parsedPaths) > 0 {
+				config.TargetPaths = parsedPaths
+			} else {
+				config.TargetPaths = nil
+			}
+
+			scenInput := readLine("Optional Weighted Scenario (e.g. 60:GET:/,30:GET:/api,10:POST:/login or Enter to skip): ")
+			config.ScenarioSpec = strings.TrimSpace(scenInput)
+
+			burstInput := readLine("Enable Burst/Spike mode? (y/n): ")
+			config.BurstEnabled = strings.ToLower(burstInput) == "y" || strings.ToLower(burstInput) == "yes"
+
+			selectHTTPProfileMenu()
+			printPreFlightSummary()
+			httpFlood(urlStr, duration)
+			continue
+		}
+
+		if method == 6 {
+			targetStr := readLine("Target IPs or Domains (comma separated): ")
+			rawTargets := strings.Split(targetStr, ",")
+			var targets []string
+			for _, t := range rawTargets {
+				resolved, err := resolveTargetToIP(t)
+				if err != nil {
+					errorMsg(err.Error())
+					continue
+				}
+				targets = append(targets, resolved)
+			}
+			if len(targets) == 0 {
+				errorMsg("No valid targets to test.")
+				continue
+			}
+			port := validateInt("Port (1-65535): ", 1, 65535)
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			packetSize := validateInt("Packet size (bytes): ", 1, 65500)
+			printPreFlightSummary()
+			multiTargetAttack(targets, port, duration, packetSize)
+			continue
+		}
+
+		targetInput := readLine("Target IP or Domain: ")
+		ip, err := resolveTargetToIP(targetInput)
+		if err != nil {
+			errorMsg(err.Error())
+			continue
+		}
+
 		port := validateInt("Port (1-65535): ", 1, 65535)
 		duration := int(validateFloat("Duration (seconds): ", 1))
-		packetSize := validateInt("Packet size (bytes): ", 1, 65500)
-		printPreFlightSummary()
-		multiTargetAttack(targets, port, duration, packetSize)
-		return
-	}
 
-	targetInput := readLine("Target IP or Domain: ")
-	ip, err := resolveTargetToIP(targetInput)
-	if err != nil {
-		errorMsg(err.Error())
-		return
-	}
-
-	port := validateInt("Port (1-65535): ", 1, 65535)
-	duration := int(validateFloat("Duration (seconds): ", 1))
-
-	if method == 1 || method == 5 {
-		packetSize := validateInt("Packet size (bytes, 1-65500): ", 1, 65500)
-		printPreFlightSummary()
-		if method == 1 {
-			udpPlainFlood(ip, port, duration, packetSize)
-		} else {
-			udpSpoofFlood(ip, port, duration, packetSize)
+		if method == 1 || method == 5 {
+			packetSize := validateInt("Packet size (bytes, 1-65500): ", 1, 65500)
+			printPreFlightSummary()
+			if method == 1 {
+				udpPlainFlood(ip, port, duration, packetSize)
+			} else {
+				udpSpoofFlood(ip, port, duration, packetSize)
+			}
+		} else if method == 2 {
+			printPreFlightSummary()
+			tcpSynFloodMulti(ip, port, duration)
+		} else if method == 3 {
+			packetSize := validateInt("Packet size (bytes): ", 1, 65500)
+			printPreFlightSummary()
+			tcpDataFloodMulti(ip, port, duration, packetSize)
 		}
-	} else if method == 2 {
-		printPreFlightSummary()
-		tcpSynFloodMulti(ip, port, duration)
-	} else if method == 3 {
-		packetSize := validateInt("Packet size (bytes): ", 1, 65500)
-		printPreFlightSummary()
-		tcpDataFloodMulti(ip, port, duration, packetSize)
 	}
 }
 
@@ -1633,64 +1713,72 @@ func printPreFlightSummary() {
 
 
 func advancedFeatures() {
-	printColor(colorPurple, "\n🛠️ Advanced Features:\n")
-	printColor(colorPurple, "1. IP Spoofing Flood\n")
-	printColor(colorPurple, "2. Multi-Target Attack\n")
-	printColor(colorPurple, "3. Pause/Resume Attack\n")
-	printColor(colorPurple, "4. Network Diagnostics\n")
-	printColor(colorPurple, "5. System Info\n")
-	printColor(colorPurple, "6. Run Shell Command\n")
+	for {
+		printColor(colorPurple, "\n🛠️ Advanced Features:\n")
+		printColor(colorPurple, "1. IP Spoofing Flood\n")
+		printColor(colorPurple, "2. Multi-Target Attack\n")
+		printColor(colorPurple, "3. Pause/Resume Attack\n")
+		printColor(colorPurple, "4. Network Diagnostics\n")
+		printColor(colorPurple, "5. System Info\n")
+		printColor(colorPurple, "6. Run Shell Command\n")
+		printColor(colorPurple, "7. Back to Main Menu\n")
 
-	choice := validateInt("Choice (1-6): ", 1, 6)
+		choice := validateInt("Choice (1-7): ", 1, 7)
 
-	switch choice {
-	case 1:
-		targetInput := readLine("Target IP or Domain: ")
-		ip, err := resolveTargetToIP(targetInput)
-		if err != nil {
-			errorMsg(err.Error())
+		switch choice {
+		case 1:
+			targetInput := readLine("Target IP or Domain: ")
+			ip, err := resolveTargetToIP(targetInput)
+			if err != nil {
+				errorMsg(err.Error())
+				continue
+			}
+			port := validateInt("Port: ", 1, 65535)
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			packetSize := validateInt("Packet size: ", 1, 65500)
+			printPreFlightSummary()
+			udpSpoofFlood(ip, port, duration, packetSize)
+
+		case 2:
+			targetStr := readLine("Target IPs (comma separated): ")
+			targets := strings.Split(targetStr, ",")
+			for i := range targets {
+				targets[i] = strings.TrimSpace(targets[i])
+			}
+			port := validateInt("Port: ", 1, 65535)
+			duration := int(validateFloat("Duration (seconds): ", 1))
+			packetSize := validateInt("Packet size: ", 1, 65500)
+			printPreFlightSummary()
+			multiTargetAttack(targets, port, duration, packetSize)
+
+		case 3:
+			printColor(colorYellow, "1. Pause\n")
+			printColor(colorYellow, "2. Resume\n")
+			pauseChoice := validateInt("Choice (1-2): ", 1, 2)
+			if pauseChoice == 1 {
+				pauseAttackFunc()
+			} else {
+				resumeAttackFunc()
+			}
+
+		case 4:
+			extendedDiagnosticsMenu()
+
+		case 5:
+			systemInfo()
+
+		case 6:
+			cmd := readLine("Shell command: ")
+			output, err := Shellout(cmd)
+			if err != nil {
+				errorMsg(fmt.Sprintf("Command execution failed: %v", err))
+			} else {
+				success("Command output:")
+				fmt.Println(output)
+			}
+
+		case 7:
 			return
-		}
-		port := validateInt("Port: ", 1, 65535)
-		duration := int(validateFloat("Duration (seconds): ", 1))
-		packetSize := validateInt("Packet size: ", 1, 65500)
-		udpSpoofFlood(ip, port, duration, packetSize)
-
-	case 2:
-		targetStr := readLine("Target IPs (comma separated): ")
-		targets := strings.Split(targetStr, ",")
-		for i := range targets {
-			targets[i] = strings.TrimSpace(targets[i])
-		}
-		port := validateInt("Port: ", 1, 65535)
-		duration := int(validateFloat("Duration (seconds): ", 1))
-		packetSize := validateInt("Packet size: ", 1, 65500)
-		multiTargetAttack(targets, port, duration, packetSize)
-
-	case 3:
-		printColor(colorYellow, "1. Pause\n")
-		printColor(colorYellow, "2. Resume\n")
-		pauseChoice := validateInt("Choice (1-2): ", 1, 2)
-		if pauseChoice == 1 {
-			pauseAttackFunc()
-		} else {
-			resumeAttackFunc()
-		}
-
-	case 4:
-		extendedDiagnosticsMenu()
-
-	case 5:
-		systemInfo()
-
-	case 6:
-		cmd := readLine("Shell command: ")
-		output, err := Shellout(cmd)
-		if err != nil {
-			errorMsg(fmt.Sprintf("Command execution failed: %v", err))
-		} else {
-			success("Command output:")
-			fmt.Println(output)
 		}
 	}
 }
@@ -1759,121 +1847,127 @@ func configureHeadersAndPathsMenu() {
 }
 
 func configureSettings() {
-	modeLabel := "Single-Thread (1)"
-	if config.MultiThreadEnabled {
-		modeLabel = fmt.Sprintf("Multi-Thread (%d threads)", getWorkerCount())
-	}
-	printColor(colorYellow, fmt.Sprintf("\n⚙️ Configuration Settings (Active: %s):\n", activeConfigPath))
-	printColor(colorYellow, fmt.Sprintf("1. Thread Mode (current: %s)\n", modeLabel))
-	printColor(colorYellow, fmt.Sprintf("2. Auto Refresh / Live Dashboard (current: %t)\n", config.AutoRefresh))
-	printColor(colorYellow, fmt.Sprintf("3. Save Logs (current: %t)\n", config.SaveLogs))
-	printColor(colorYellow, fmt.Sprintf("4. Max Subnet Threads (current: %d)\n", config.MaxSubnetThreads))
-	printColor(colorYellow, fmt.Sprintf("5. Scan Timeout (current: %dms)\n", config.ScanTimeout))
-	printColor(colorYellow, fmt.Sprintf("6. Rate Limit RPS/PPS (current: %d, 0=unlimited)\n", config.RateLimitRPS))
-	printColor(colorYellow, fmt.Sprintf("7. Ramp-Up Duration (current: %ds)\n", config.RampUpSeconds))
-	printColor(colorYellow, fmt.Sprintf("8. 🛡️ Scope Guard / Allowlist (current: %t)\n", config.ScopeGuardEnabled))
-	printColor(colorYellow, "9. 📁 Switch / Load Client Config File\n")
-	printColor(colorYellow, "10. 🧾 Custom Headers & Paths Settings\n")
-	printColor(colorYellow, "11. 🖥️  Source Server Specs & Thread Capacity\n")
-	printColor(colorYellow, "12. Reset to Default\n")
+	for {
+		modeLabel := "Single-Thread (1)"
+		if config.MultiThreadEnabled {
+			modeLabel = fmt.Sprintf("Multi-Thread (%d threads)", getWorkerCount())
+		}
+		printColor(colorYellow, fmt.Sprintf("\n⚙️ Configuration Settings (Active: %s):\n", activeConfigPath))
+		printColor(colorYellow, fmt.Sprintf("1. Thread Mode (current: %s)\n", modeLabel))
+		printColor(colorYellow, fmt.Sprintf("2. Auto Refresh / Live Dashboard (current: %t)\n", config.AutoRefresh))
+		printColor(colorYellow, fmt.Sprintf("3. Save Logs (current: %t)\n", config.SaveLogs))
+		printColor(colorYellow, fmt.Sprintf("4. Max Subnet Threads (current: %d)\n", config.MaxSubnetThreads))
+		printColor(colorYellow, fmt.Sprintf("5. Scan Timeout (current: %dms)\n", config.ScanTimeout))
+		printColor(colorYellow, fmt.Sprintf("6. Rate Limit RPS/PPS (current: %d, 0=unlimited)\n", config.RateLimitRPS))
+		printColor(colorYellow, fmt.Sprintf("7. Ramp-Up Duration (current: %ds)\n", config.RampUpSeconds))
+		printColor(colorYellow, fmt.Sprintf("8. 🛡️ Scope Guard / Allowlist (current: %t)\n", config.ScopeGuardEnabled))
+		printColor(colorYellow, "9. 📁 Switch / Load Client Config File\n")
+		printColor(colorYellow, "10. 🧾 Custom Headers & Paths Settings\n")
+		printColor(colorYellow, "11. 🖥️  Source Server Specs & Thread Capacity\n")
+		printColor(colorYellow, "12. Reset to Default\n")
+		printColor(colorYellow, "13. Back to Main Menu\n")
 
-	choice := validateInt("Choice (1-12): ", 1, 12)
+		choice := validateInt("Choice (1-13): ", 1, 13)
 
-	switch choice {
-	case 1:
-		printColor(colorYellow, "1. Single Thread (default)\n2. Multi Thread (custom thread count)\n")
-		tChoice := validateInt("Choice (1-2): ", 1, 2)
-		if tChoice == 1 {
-			config.MultiThreadEnabled = false
-			saveConfig(activeConfigPath)
-			success("Thread mode updated: Single-Thread (1 worker)")
-		} else {
-			specs := getServerSpecs()
-			printServerSpecs(specs)
-			newThreads := validateInt(fmt.Sprintf("New thread count (2-%d, recommended %d): ", specs.MaxSafeThreads, specs.RecommendedThreads), 2, specs.MaxSafeThreads)
-			if newThreads > specs.RecommendedThreads {
-				warning(fmt.Sprintf("%d threads exceeds recommended (%d) — bottleneck: %s", newThreads, specs.RecommendedThreads, specs.BottleneckReason))
+		switch choice {
+		case 1:
+			printColor(colorYellow, "1. Single Thread (default)\n2. Multi Thread (custom thread count)\n")
+			tChoice := validateInt("Choice (1-2): ", 1, 2)
+			if tChoice == 1 {
+				config.MultiThreadEnabled = false
+				saveConfig(activeConfigPath)
+				success("Thread mode updated: Single-Thread (1 worker)")
+			} else {
+				specs := getServerSpecs()
+				printServerSpecs(specs)
+				newThreads := validateInt(fmt.Sprintf("New thread count (2-%d, recommended %d): ", specs.MaxSafeThreads, specs.RecommendedThreads), 2, specs.MaxSafeThreads)
+				if newThreads > specs.RecommendedThreads {
+					warning(fmt.Sprintf("%d threads exceeds recommended (%d) — bottleneck: %s", newThreads, specs.RecommendedThreads, specs.BottleneckReason))
+				}
+				config.MultiThreadEnabled = true
+				config.ThreadCount = newThreads
+				saveConfig(activeConfigPath)
+				success(fmt.Sprintf("Multi-Thread enabled with %d threads", newThreads))
 			}
-			config.MultiThreadEnabled = true
-			config.ThreadCount = newThreads
+
+		case 2:
+			config.AutoRefresh = !config.AutoRefresh
 			saveConfig(activeConfigPath)
-			success(fmt.Sprintf("Multi-Thread enabled with %d threads", newThreads))
-		}
+			success(fmt.Sprintf("Auto Refresh: %t", config.AutoRefresh))
 
-	case 2:
-		config.AutoRefresh = !config.AutoRefresh
-		saveConfig(activeConfigPath)
-		success(fmt.Sprintf("Auto Refresh: %t", config.AutoRefresh))
+		case 3:
+			config.SaveLogs = !config.SaveLogs
+			saveConfig(activeConfigPath)
+			success(fmt.Sprintf("Save Logs: %t", config.SaveLogs))
 
-	case 3:
-		config.SaveLogs = !config.SaveLogs
-		saveConfig(activeConfigPath)
-		success(fmt.Sprintf("Save Logs: %t", config.SaveLogs))
+		case 4:
+			newMaxThreads := validateInt("New max subnet threads (1-100): ", 1, 100)
+			config.MaxSubnetThreads = newMaxThreads
+			saveConfig(activeConfigPath)
+			success(fmt.Sprintf("Max subnet threads updated: %d", newMaxThreads))
 
-	case 4:
-		newMaxThreads := validateInt("New max subnet threads (1-100): ", 1, 100)
-		config.MaxSubnetThreads = newMaxThreads
-		saveConfig(activeConfigPath)
-		success(fmt.Sprintf("Max subnet threads updated: %d", newMaxThreads))
+		case 5:
+			newTimeout := validateInt("New scan timeout in ms (500-5000): ", 500, 5000)
+			config.ScanTimeout = newTimeout
+			saveConfig(activeConfigPath)
+			success(fmt.Sprintf("Scan timeout updated: %dms", newTimeout))
 
-	case 5:
-		newTimeout := validateInt("New scan timeout in ms (500-5000): ", 500, 5000)
-		config.ScanTimeout = newTimeout
-		saveConfig(activeConfigPath)
-		success(fmt.Sprintf("Scan timeout updated: %dms", newTimeout))
+		case 6:
+			newRPS := validateInt("New rate limit RPS/PPS (0 = unlimited, max 100000): ", 0, 100000)
+			config.RateLimitRPS = newRPS
+			saveConfig(activeConfigPath)
+			success(fmt.Sprintf("Rate limit updated: %d/s", newRPS))
 
-	case 6:
-		newRPS := validateInt("New rate limit RPS/PPS (0 = unlimited, max 100000): ", 0, 100000)
-		config.RateLimitRPS = newRPS
-		saveConfig(activeConfigPath)
-		success(fmt.Sprintf("Rate limit updated: %d/s", newRPS))
+		case 7:
+			newRamp := validateInt("New ramp-up duration in seconds (0-300): ", 0, 300)
+			config.RampUpSeconds = newRamp
+			saveConfig(activeConfigPath)
+			success(fmt.Sprintf("Ramp-up updated: %ds", newRamp))
 
-	case 7:
-		newRamp := validateInt("New ramp-up duration in seconds (0-300): ", 0, 300)
-		config.RampUpSeconds = newRamp
-		saveConfig(activeConfigPath)
-		success(fmt.Sprintf("Ramp-up updated: %ds", newRamp))
+		case 8:
+			configureScopeGuardMenu()
 
-	case 8:
-		configureScopeGuardMenu()
-
-	case 9:
-		cfgFile := readLine("Config filename (e.g. client-a.json): ")
-		if cfgFile != "" {
-			activeConfigPath = cfgFile
-			if err := loadConfig(activeConfigPath); err != nil {
-				errorMsg(err.Error())
+		case 9:
+			cfgFile := readLine("Config filename (e.g. client-a.json): ")
+			if cfgFile != "" {
+				activeConfigPath = cfgFile
+				if err := loadConfig(activeConfigPath); err != nil {
+					errorMsg(err.Error())
+				}
 			}
+
+		case 10:
+			configureHeadersAndPathsMenu()
+
+		case 11:
+			printServerSpecs(getServerSpecs())
+
+		case 12:
+			config = Config{
+				AttackTimeout:      60,
+				MultiThreadEnabled: false,
+				ThreadCount:        10,
+				PacketSize:         1024,
+				AutoRefresh:        true,
+				SaveLogs:           true,
+				BypassFirewall:     false,
+				MaxSubnetThreads:   20,
+				ScanTimeout:        1000,
+				ScopeGuardEnabled:  false,
+				AllowPrivateOnly:   false,
+				RateLimitRPS:       0,
+				RampUpSeconds:      0,
+				HTTPProfile:        ProfileNormal,
+				AgentOrder:         "random",
+				HTTPMethod:         "GET",
+				CacheBust:          false,
+			}
+			saveConfig(activeConfigPath)
+			success("Default config restored")
+
+		case 13:
+			return
 		}
-
-	case 10:
-		configureHeadersAndPathsMenu()
-
-	case 11:
-		printServerSpecs(getServerSpecs())
-
-	case 12:
-		config = Config{
-			AttackTimeout:      60,
-			MultiThreadEnabled: false,
-			ThreadCount:        10,
-			PacketSize:        1024,
-			AutoRefresh:       true,
-			SaveLogs:          true,
-			BypassFirewall:    false,
-			MaxSubnetThreads:  20,
-			ScanTimeout:       1000,
-			ScopeGuardEnabled: false,
-			AllowPrivateOnly:  false,
-			RateLimitRPS:      0,
-			RampUpSeconds:     0,
-			HTTPProfile:       ProfileNormal,
-			AgentOrder:        "random",
-			HTTPMethod:        "GET",
-			CacheBust:         false,
-		}
-		saveConfig(activeConfigPath)
-		success("Default config restored")
 	}
 }
 

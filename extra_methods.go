@@ -72,6 +72,7 @@ func tlsHandshakeLoadTest(target string, port int, duration int) {
 					_ = conn.Close()
 					atomic.AddInt64(&liveMetrics.Status2xx, 1)
 				} else if ctx.Err() == nil {
+					checkSocketExhaustionErr(err)
 					atomic.AddInt64(&attackStats.Errors, 1)
 					atomic.AddInt64(&liveMetrics.Errors, 1)
 					if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
@@ -155,6 +156,7 @@ func slowHTTPLoadTest(urlStr string, duration int) {
 				recordLatency(time.Since(t0))
 				if derr != nil {
 					if ctx.Err() == nil {
+						checkSocketExhaustionErr(err)
 						atomic.AddInt64(&attackStats.Errors, 1)
 						atomic.AddInt64(&liveMetrics.Errors, 1)
 					}
@@ -258,6 +260,7 @@ func quicInitialLoadTest(target string, port int, duration int) {
 			defer wg.Done()
 			conn, derr := net.Dial("udp", addr)
 			if derr != nil {
+				checkSocketExhaustionErr(derr)
 				atomic.AddInt64(&liveMetrics.Errors, 1)
 				return
 			}
@@ -273,6 +276,7 @@ func quicInitialLoadTest(target string, port int, duration int) {
 				recordLatency(time.Since(t0))
 				if werr != nil {
 					if ctx.Err() == nil {
+						checkSocketExhaustionErr(err)
 						atomic.AddInt64(&attackStats.Errors, 1)
 						atomic.AddInt64(&liveMetrics.Errors, 1)
 					}
@@ -370,6 +374,7 @@ func grpcLoadTest(urlStr string, duration int) {
 					_, _ = io.Copy(io.Discard, resp.Body)
 					_ = resp.Body.Close()
 				} else if ctx.Err() == nil {
+					checkSocketExhaustionErr(err)
 					recordProxyResult(usedProxy, false)
 					atomic.AddInt64(&attackStats.Errors, 1)
 					atomic.AddInt64(&liveMetrics.Errors, 1)
@@ -460,6 +465,7 @@ func icmpLoadTest(target string, duration int, packetSize int) {
 				recordLatency(time.Since(t0))
 				if werr != nil {
 					if ctx.Err() == nil {
+						checkSocketExhaustionErr(err)
 						atomic.AddInt64(&attackStats.Errors, 1)
 						atomic.AddInt64(&liveMetrics.Errors, 1)
 					}
@@ -549,6 +555,7 @@ func slowReadLoadTest(urlStr string, duration int) {
 				t0 := time.Now()
 				rawConn, derr := dialer.DialContext(ctx, "tcp", addr)
 				if derr != nil {
+					checkSocketExhaustionErr(derr)
 					recordLatency(time.Since(t0))
 					atomic.AddInt64(&liveMetrics.Errors, 1)
 					time.Sleep(300 * time.Millisecond)
@@ -670,6 +677,7 @@ func httpRangeLoadTest(urlStr string, duration int) {
 					_, _ = io.Copy(io.Discard, resp.Body)
 					_ = resp.Body.Close()
 				} else if ctx.Err() == nil {
+					checkSocketExhaustionErr(err)
 					recordProxyResult(usedProxy, false)
 					atomic.AddInt64(&attackStats.Errors, 1)
 					atomic.AddInt64(&liveMetrics.Errors, 1)
@@ -800,6 +808,7 @@ func smtpLoadTest(target string, port int, duration int) {
 				t0 := time.Now()
 				conn, err := dialer.DialContext(ctx, "tcp", addr)
 				if err != nil {
+					checkSocketExhaustionErr(err)
 					recordLatency(time.Since(t0))
 					atomic.AddInt64(&liveMetrics.Errors, 1)
 					continue
@@ -952,6 +961,7 @@ func mixedLoadTest(target string, port int, duration int, packetSize int) {
 					_, _ = io.Copy(io.Discard, resp.Body)
 					_ = resp.Body.Close()
 				} else if ctx.Err() == nil {
+					checkSocketExhaustionErr(derr)
 					recordProxyResult(usedProxy, false)
 					atomic.AddInt64(&liveMetrics.Errors, 1)
 				}

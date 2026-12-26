@@ -33,7 +33,9 @@ The project is intended only for **authorized penetration testing, security rese
 
 * **c99-Style Subdomain Finder & Full DNS Enumerator** (`subenum`): validates any global TLD/ccTLD/IDN (including `.pp.ua`, `.com.bd`), detects `NXDOMAIN`, queries 6 passive OSINT sources (`crt.sh`, `HackerTarget`, `AnubisDB`, `AlienVault OTX`, `Wayback CDX`, `RapidDNS`) + wildcard-filtered recursive discovery up to 5 levels (`-max-depth`), enumerates all DNS records (`A`, `AAAA`, `CNAME`, `NS`, `MX`, `TXT/SPF`, `DMARC`, `DKIM`, `BIMI`, `MTA-STS`, `SRV`, `SOA`, `CAA`, `DS`, `DNSKEY`), probes HTTP (`-probe-http`), and verifies Origin IPs (`-verify-origin`)
 * **Website Stack & Security Audits**: `stack-detect` (WordPress, WooCommerce, Laravel, DLE, Next.js, Drupal, Joomla, Static) and `sec-audit` (HSTS, CSP, XFO, CORS, cookie flags, `OPTIONS Allow`)
-* **Proxy URL Loader & Health Check**: load proxies from local `.txt`/`.json` files or HTTP/HTTPS URLs (`-proxy-url`), health-check & sort by latency (`-proxy-check`), with per-request cached rotation and circuit-breaker failover
+* **Proxy URL Loader, SOCKS4/SOCKS5 & Fail-Closed Failover**: load proxies from Proxifly, local `.txt`/`.json` files, or HTTP/HTTPS URLs (`-proxy-url`), health-check & sort by latency (`-proxy-check`), with `http`/`https`/`socks4`/`socks4a`/`socks5` transport support, source-aware auto-refresh, 30s cooldown circuit-breaker recovery, and fail-closed protection (never falls back to direct/server IP when proxy mode is enabled)
+* **Source Server Specs & Capacity Limits** (`-server-specs`): inspects CPU cores, `GOMAXPROCS`, RAM, active NICs/link speed, kernel stack (`somaxconn`, ephemeral ports, `RLIMIT_NOFILE`), recommends safe thread limits, and auto-throttles on OS socket/FD exhaustion
+* **Persistent Sub-Menus & Safe Ctrl+C Confirmation**: sub-menus stay active until `Back to Main Menu` is chosen, and accidental `Ctrl+C` in interactive menus prompts for `yes`/`no` confirmation before terminating
 
 * **Authorized Scope Guard**: optional allowlist enforcement (`AllowedCIDRs`, `AllowPrivateOnly`) that blocks out-of-scope IPs, CIDRs, and hostnames before any traffic is sent
 * **Non-Interactive CLI & Dry-Run**: full flag-driven execution (`-target`, `-method`, `-dry-run`, `-yes`, `-config`, etc.) for repeatable runs and automation
@@ -287,6 +289,8 @@ The application uses `config.json` (or a custom path via `-config`). If the file
 | `allowed_cidrs` | `[]` | Explicit allowlisted IPs or CIDRs |
 | `rate_limit_rps` | `0` | Global rate limit in RPS/PPS (`0` = unlimited) |
 | `ramp_up_seconds` | `0` | Linear ramp-up duration in seconds |
+| `multi_thread_enabled` | `false` | Enable multi-threaded workers (defaults to single-thread `1` worker) |
+| `thread_count` | `10` | Worker thread count when `multi_thread_enabled` is `true` |
 | `http_profile` | `"normal"` | HTTP User-Agent profile mode |
 | `selected_agents` | `[]` | Selected agent IDs for `multi` profile |
 | `agent_order` | `"random"` | Agent selection order (`random` or `round-robin`) |

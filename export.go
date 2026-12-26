@@ -16,6 +16,9 @@ import (
 type FullTestReport struct {
 	GeneratedAt       time.Time         `json:"generated_at"`
 	ScopeGuardEnabled bool              `json:"scope_guard_enabled"`
+	MultiThread       bool              `json:"multi_thread_enabled"`
+	ThreadCount       int               `json:"thread_count"`
+	ServerSpecs       *ServerSpecs      `json:"server_specs,omitempty"`
 	Metrics           *MetricsSnapshot  `json:"metrics,omitempty"`
 	PortScans         []PortScanResult  `json:"port_scans,omitempty"`
 	Subdomains        []SubdomainResult `json:"subdomains,omitempty"`
@@ -50,9 +53,13 @@ func buildFullReport() FullTestReport {
 	copy(logs, results)
 	resultMutex.Unlock()
 
+	specs := getServerSpecs()
 	return FullTestReport{
 		GeneratedAt:       time.Now(),
 		ScopeGuardEnabled: config.ScopeGuardEnabled,
+		MultiThread:       config.MultiThreadEnabled,
+		ThreadCount:       getWorkerCount(),
+		ServerSpecs:       &specs,
 		Metrics:           mCopy,
 		PortScans:         scans,
 		Subdomains:        subs,

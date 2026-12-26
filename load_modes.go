@@ -185,6 +185,7 @@ func dnsQueryLoadTest(server string, port int, queryDomain string, qtypeStr stri
 			defer wg.Done()
 			conn, err := net.DialTimeout("udp", addr, 3*time.Second)
 			if err != nil {
+				checkSocketExhaustionErr(err)
 				atomic.AddInt64(&liveMetrics.Errors, 1)
 				return
 			}
@@ -343,6 +344,7 @@ func webSocketLoadTest(wsURL string, duration int) {
 			defer wg.Done()
 			conn, err := dialWebSocket(wsURL, 5*time.Second)
 			if err != nil {
+				checkSocketExhaustionErr(err)
 				atomic.AddInt64(&attackStats.Errors, 1)
 				atomic.AddInt64(&liveMetrics.Errors, 1)
 				return
@@ -483,6 +485,7 @@ func http2StreamLoadTest(urlStr string, duration int) {
 					io.Copy(io.Discard, resp.Body)
 					resp.Body.Close()
 				} else if ctx.Err() == nil {
+					checkSocketExhaustionErr(err)
 					recordProxyResult(usedProxy, false)
 					atomic.AddInt64(&attackStats.Errors, 1)
 					atomic.AddInt64(&liveMetrics.Errors, 1)

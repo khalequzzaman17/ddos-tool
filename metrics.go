@@ -436,6 +436,13 @@ func (rl *RateLimiter) currentTargetRPS() float64 {
 
 // Wait blocks until the next token is available or ctx is cancelled.
 func (rl *RateLimiter) Wait(ctx context.Context) bool {
+	if lastEx := atomic.LoadInt64(&lastSocketExhaustionUnix); lastEx > 0 && time.Now().Unix()-lastEx < 3 {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 	if rl == nil {
 		return ctx.Err() == nil
 	}
@@ -472,12 +479,19 @@ func (rl *RateLimiter) Wait(ctx context.Context) bool {
 
 // startTestContext creates a cancellable context that stops on duration or Ctrl+C,
 // and optionally runs the 1-second live dashboard.
+var activeTestRunning int32
+
+func isTestActive() bool {
+	return atomic.LoadInt32(&activeTestRunning) == 1
+}
+
 func startTestContext(target, method string, durationSec int) (context.Context, context.CancelFunc) {
 	if durationSec <= 0 {
 		durationSec = 1
 	}
 	resetLiveMetrics(target, method)
 	setStopped(false)
+	atomic.StoreInt32(&activeTestRunning, 1)
 
 	baseCtx, cancel := context.WithTimeout(context.Background(), time.Duration(durationSec)*time.Second)
 
@@ -487,6 +501,7 @@ func startTestContext(target, method string, durationSec int) (context.Context, 
 	doneCh := make(chan struct{})
 	go func() {
 		defer signal.Stop(sigCh)
+		defer atomic.StoreInt32(&activeTestRunning, 0)
 		select {
 		case <-sigCh:
 			warning("\n[!] Ctrl+C received — stopping test gracefully...")

@@ -204,6 +204,11 @@ func loadProxiesFromProxifly(protocol string) ([]string, error) {
 	return proxies, nil
 }
 
+var (
+	proxySourceKind  string
+	proxySourceValue string
+)
+
 // updateProxyList refreshes the in-memory proxyList from Proxifly.
 func updateProxyList(protocol string) error {
 	proxies, err := loadProxiesFromProxifly(protocol)
@@ -233,6 +238,8 @@ func updateProxyList(protocol string) error {
 	proxyList = parsedList
 	lastUpdate = time.Now()
 	useProxy = true
+	proxySourceKind = "proxifly"
+	proxySourceValue = protocol
 	count := len(proxyList)
 	proxyMutex.Unlock()
 
@@ -707,7 +714,46 @@ func loadProxiesFromURL(rawURL string) error {
 		return err
 	}
 	appendLoadedProxies(loaded, rawURL)
+	proxyMutex.Lock()
+	proxySourceKind = "url"
+	proxySourceValue = rawURL
+	proxyMutex.Unlock()
 	return nil
+}
+
+// refreshActiveProxies reloads proxies from the most recently configured source (Proxifly, URL, or file).
+func refreshActiveProxies() error {
+	proxyMutex.Lock()
+	kind := proxySourceKind
+	val := proxySourceValue
+	proxyMutex.Unlock()
+
+	switch kind {
+	case "url":
+		if val == "" {
+			return nil
+		}
+		proxyMutex.Lock()
+		proxyList = nil
+		proxyMutex.Unlock()
+		return loadProxiesFromURL(val)
+	case "file":
+		if val == "" {
+			return nil
+		}
+		proxyMutex.Lock()
+		proxyList = nil
+		proxyMutex.Unlock()
+		return loadProxiesFromFile(val)
+	case "manual":
+		return nil
+	default:
+		proto := val
+		if proto == "" {
+			proto = protocolType
+		}
+		return updateProxyList(proto)
+	}
 }
 
 // loadProxiesFromFile loads proxies from a .txt or .json file (or URL if prefixed with http(s)://).
@@ -731,6 +777,10 @@ func loadProxiesFromFile(filename string) error {
 		return err
 	}
 	appendLoadedProxies(loaded, filename)
+	proxyMutex.Lock()
+	proxySourceKind = "file"
+	proxySourceValue = filename
+	proxyMutex.Unlock()
 	return nil
 }
 
@@ -759,82 +809,86 @@ func disableProxies() {
 
 // configureProxy shows the interactive proxy configuration menu.
 func configureProxy() {
-	proxyMutex.Lock()
-	active := useProxy && len(proxyList) > 0
-	count := len(proxyList)
-	proxyMutex.Unlock()
+	for {
+		proxyMutex.Lock()
+		active := useProxy && len(proxyList) > 0
+		count := len(proxyList)
+		proxyMutex.Unlock()
 
-	printColor(colorYellow, "\nProxy Configuration:\n")
-	if active {
-		printColor(colorGreen, fmt.Sprintf("Status: ENABLED (%d proxies active)\n", count))
-	} else {
-		printColor(colorRed, "Status: DISABLED (0 active proxies)\n")
-	}
-	printColor(colorYellow, "1. Auto-load from Proxifly\n")
-	printColor(colorYellow, "2. Manual proxy input\n")
-	printColor(colorYellow, "3. Load from file (.txt / .json)\n")
-	printColor(colorYellow, "4. Load from URL (http/https .txt / .json)\n")
-	if active {
-		printColor(colorYellow, "5. Disable proxies\n")
-		printColor(colorYellow, "6. Back\n")
-	} else {
-		printColor(colorYellow, "5. Back\n")
-	}
-
-	maxChoice := 5
-	if active {
-		maxChoice = 6
-	}
-	choice := validateInt(fmt.Sprintf("Choice (1-%d): ", maxChoice), 1, maxChoice)
-
-	switch choice {
-	case 1:
-		printColor(colorYellow, "Select proxy type:\n")
-		printColor(colorYellow, "1. All\n2. HTTP\n3. SOCKS4\n4. SOCKS5\n")
-		pChoice := validateInt("Choice (1-4): ", 1, 4)
-		types := []string{"all", "http", "socks4", "socks5"}
-		protocolType = types[pChoice-1]
-		if err := updateProxyList(protocolType); err != nil {
-			errorMsg(fmt.Sprintf("Failed to load proxies: %v", err))
+		printColor(colorYellow, "\nProxy Configuration:\n")
+		if active {
+			printColor(colorGreen, fmt.Sprintf("Status: ENABLED (%d proxies active)\n", count))
 		} else {
-			hc := strings.ToLower(strings.TrimSpace(readLine("Run health check on loaded proxies now? (y/n): ")))
-			if hc == "y" || hc == "yes" {
-				checkProxyHealth("https://cp.cloudflare.com/generate_204", 50, 4*time.Second)
-			}
+			printColor(colorRed, "Status: DISABLED (0 active proxies)\n")
+		}
+		printColor(colorYellow, "1. Auto-load from Proxifly\n")
+		printColor(colorYellow, "2. Manual proxy input\n")
+		printColor(colorYellow, "3. Load from file (.txt / .json)\n")
+		printColor(colorYellow, "4. Load from URL (http/https .txt / .json)\n")
+		if active {
+			printColor(colorYellow, "5. Disable proxies\n")
+			printColor(colorYellow, "6. Back to Main Menu\n")
+		} else {
+			printColor(colorYellow, "5. Back to Main Menu\n")
 		}
 
-	case 2:
-		addr := readLine("Proxy address (e.g. 127.0.0.1:8080 or socks5://user:pass@127.0.0.1:1080): ")
-		p, ok := parseProxyLine(addr)
-		if !ok {
-			errorMsg("Invalid proxy address")
+		maxChoice := 5
+		if active {
+			maxChoice = 6
+		}
+		choice := validateInt(fmt.Sprintf("Choice (1-%d): ", maxChoice), 1, maxChoice)
+
+		switch choice {
+		case 1:
+			printColor(colorYellow, "Select proxy type:\n")
+			printColor(colorYellow, "1. All\n2. HTTP\n3. SOCKS4\n4. SOCKS5\n")
+			pChoice := validateInt("Choice (1-4): ", 1, 4)
+			types := []string{"all", "http", "socks4", "socks5"}
+			protocolType = types[pChoice-1]
+			if err := updateProxyList(protocolType); err != nil {
+				errorMsg(fmt.Sprintf("Failed to load proxies: %v", err))
+			} else {
+				hc := strings.ToLower(strings.TrimSpace(readLine("Run health check on loaded proxies now? (y/n): ")))
+				if hc == "y" || hc == "yes" {
+					checkProxyHealth("https://cp.cloudflare.com/generate_204", 50, 4*time.Second)
+				}
+			}
+
+		case 2:
+			addr := readLine("Proxy address (e.g. 127.0.0.1:8080 or socks5://user:pass@127.0.0.1:1080): ")
+			p, ok := parseProxyLine(addr)
+			if !ok {
+				errorMsg("Invalid proxy address")
+				continue
+			}
+			proxyMutex.Lock()
+			proxyList = append(proxyList, p)
+			useProxy = true
+			proxySourceKind = "manual"
+			proxyMutex.Unlock()
+			success("Proxy added.")
+
+		case 3:
+			filename := readLine("Filename (.txt or .json): ")
+			if err := loadProxiesFromFile(filename); err != nil {
+				errorMsg(fmt.Sprintf("Failed to load proxies: %v", err))
+			}
+
+		case 4:
+			rawURL := readLine("Proxy list URL (http/https): ")
+			if err := loadProxiesFromURL(rawURL); err != nil {
+				errorMsg(fmt.Sprintf("Failed to load proxies from URL: %v", err))
+			}
+
+		case 5:
+			if active {
+				disableProxies()
+				continue
+			}
+			return
+
+		case 6:
 			return
 		}
-		proxyMutex.Lock()
-		proxyList = append(proxyList, p)
-		useProxy = true
-		proxyMutex.Unlock()
-		success("Proxy added.")
-
-	case 3:
-		filename := readLine("Filename (.txt or .json): ")
-		if err := loadProxiesFromFile(filename); err != nil {
-			errorMsg(fmt.Sprintf("Failed to load proxies: %v", err))
-		}
-
-	case 4:
-		rawURL := readLine("Proxy list URL (http/https): ")
-		if err := loadProxiesFromURL(rawURL); err != nil {
-			errorMsg(fmt.Sprintf("Failed to load proxies from URL: %v", err))
-		}
-
-	case 5:
-		if active {
-			disableProxies()
-		}
-		return
-
-	case 6:
-		return
 	}
 }

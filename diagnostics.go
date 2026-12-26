@@ -199,58 +199,60 @@ func runLocalInterfacesAndARP() {
 
 // extendedDiagnosticsMenu provides an interactive menu for DNS, TLS, Ping/Traceroute, and ARP.
 func extendedDiagnosticsMenu() {
-	printColor(colorPurple, "\n🩺 Extended Network Diagnostics:\n")
-	printColor(colorPurple, "1. Ping & Traceroute\n")
-	printColor(colorPurple, "2. DNS & Reverse DNS Lookup\n")
-	printColor(colorPurple, "3. TLS/SSL Certificate & Cipher Check\n")
-	printColor(colorPurple, "4. Local Interfaces & ARP Neighbors\n")
-	printColor(colorPurple, "5. ☁️ Cloudflare & Origin Exposure Audit\n")
-	printColor(colorPurple, "6. 🔍 Subdomain Finder & Full DNS Enumerator (c99-style)\n")
-	printColor(colorPurple, "7. 🔄 Force Refresh Cloudflare IP Ranges (ips-v4 / ips-v6)\n")
-	printColor(colorPurple, "8. Full Diagnostics Suite on Target\n")
-	printColor(colorPurple, "9. Back\n")
+	for {
+		printColor(colorPurple, "\n🩺 Extended Network Diagnostics:\n")
+		printColor(colorPurple, "1. Ping & Traceroute\n")
+		printColor(colorPurple, "2. DNS & Reverse DNS Lookup\n")
+		printColor(colorPurple, "3. TLS/SSL Certificate & Cipher Check\n")
+		printColor(colorPurple, "4. Local Interfaces & ARP Neighbors\n")
+		printColor(colorPurple, "5. ☁️ Cloudflare & Origin Exposure Audit\n")
+		printColor(colorPurple, "6. 🔍 Subdomain Finder & Full DNS Enumerator (c99-style)\n")
+		printColor(colorPurple, "7. 🔄 Force Refresh Cloudflare IP Ranges (ips-v4 / ips-v6)\n")
+		printColor(colorPurple, "8. Full Diagnostics Suite on Target\n")
+		printColor(colorPurple, "9. Back to Main Menu\n")
 
-	choice := validateInt("Choice (1-9): ", 1, 9)
-	switch choice {
-	case 1:
-		target := readLine("Target IP or Domain: ")
-		networkDiagnostics(target)
-	case 2:
-		target := readLine("Target IP or Domain: ")
-		runDNSCheck(target)
-	case 3:
-		target := readLine("Target Host or Domain: ")
-		port := validateInt("TLS Port (usually 443): ", 1, 65535)
-		runTLSCheck(target, port)
-	case 4:
-		runLocalInterfacesAndARP()
-	case 5:
-		target := readLine("Target Domain or URL: ")
-		runCloudflareAudit(target)
-	case 6:
-		target := readLine("Target Domain (e.g. example.com): ")
-		wl := readLine("Optional custom wordlist path (Enter for built-in): ")
-		runSubdomainFinder(target, SubdomainScanOptions{
-			WordlistPath: wl,
-			UsePassive:   true,
-			UseBrute:     true,
-			Threads:      config.ThreadCount,
-		})
-	case 7:
-		if err := ensureCloudflareCIDRs(true); err != nil {
-			errorMsg(err.Error())
+		choice := validateInt("Choice (1-9): ", 1, 9)
+		switch choice {
+		case 1:
+			target := readLine("Target IP or Domain: ")
+			networkDiagnostics(target)
+		case 2:
+			target := readLine("Target IP or Domain: ")
+			runDNSCheck(target)
+		case 3:
+			target := readLine("Target Host or Domain: ")
+			port := validateInt("TLS Port (usually 443): ", 1, 65535)
+			runTLSCheck(target, port)
+		case 4:
+			runLocalInterfacesAndARP()
+		case 5:
+			target := readLine("Target Domain or URL: ")
+			runCloudflareAudit(target)
+		case 6:
+			target := readLine("Target Domain (e.g. example.com): ")
+			wl := readLine("Optional custom wordlist path (Enter for built-in): ")
+			runSubdomainFinder(target, SubdomainScanOptions{
+				WordlistPath: wl,
+				UsePassive:   true,
+				UseBrute:     true,
+				Threads:      getWorkerCount(),
+			})
+		case 7:
+			if err := ensureCloudflareCIDRs(true); err != nil {
+				errorMsg(err.Error())
+			}
+		case 8:
+			target := readLine("Target Host or Domain: ")
+			runCloudflareAudit(target)
+			runSubdomainFinder(target, SubdomainScanOptions{
+				UsePassive: true,
+				UseBrute:   true,
+				Threads:    getWorkerCount(),
+			})
+			runTLSCheck(target, 443)
+			networkDiagnostics(target)
+		case 9:
+			return
 		}
-	case 8:
-		target := readLine("Target Host or Domain: ")
-		runCloudflareAudit(target)
-		runSubdomainFinder(target, SubdomainScanOptions{
-			UsePassive: true,
-			UseBrute:   true,
-			Threads:    config.ThreadCount,
-		})
-		runTLSCheck(target, 443)
-		networkDiagnostics(target)
-	case 9:
-		return
 	}
 }

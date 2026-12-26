@@ -191,11 +191,13 @@ func getPrimaryNICSpeedMbps() int {
 }
 
 var (
-	socketExhaustionCount int64
-	lastSocketWarnUnix    int64
+	socketExhaustionCount    int64
+	lastSocketWarnUnix       int64
+	lastSocketExhaustionUnix int64
 )
 
-// checkSocketExhaustionErr detects OS-level socket/FD/port exhaustion errors and logs a rate-limited warning.
+// checkSocketExhaustionErr detects OS-level socket/FD/port exhaustion errors,
+// triggers adaptive backoff, and logs a rate-limited warning.
 func checkSocketExhaustionErr(err error) {
 	if err == nil {
 		return
@@ -209,9 +211,10 @@ func checkSocketExhaustionErr(err error) {
 	}
 	atomic.AddInt64(&socketExhaustionCount, 1)
 	now := time.Now().Unix()
+	atomic.StoreInt64(&lastSocketExhaustionUnix, now)
 	prev := atomic.LoadInt64(&lastSocketWarnUnix)
 	if now-prev >= 5 && atomic.CompareAndSwapInt64(&lastSocketWarnUnix, prev, now) {
-		warning(fmt.Sprintf("Kernel/socket resource limit hit (%v) — consider lowering -threads or raising ulimit -n", err))
+		warning(fmt.Sprintf("Kernel/socket resource limit hit (%v) — throttling & consider lowering -threads or raising ulimit -n", err))
 	}
 }
 
