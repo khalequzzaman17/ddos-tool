@@ -1864,10 +1864,11 @@ func configureSettings() {
 		printColor(colorYellow, "9. 📁 Switch / Load Client Config File\n")
 		printColor(colorYellow, "10. 🧾 Custom Headers & Paths Settings\n")
 		printColor(colorYellow, "11. 🖥️  Source Server Specs & Thread Capacity\n")
-		printColor(colorYellow, "12. Reset to Default\n")
-		printColor(colorYellow, "13. Back to Main Menu\n")
+		printColor(colorYellow, "12. ⚡ Kernel, Swap & Server Optimization\n")
+		printColor(colorYellow, "13. Reset to Default\n")
+		printColor(colorYellow, "14. Back to Main Menu\n")
 
-		choice := validateInt("Choice (1-13): ", 1, 13)
+		choice := validateInt("Choice (1-14): ", 1, 14)
 
 		switch choice {
 		case 1:
@@ -1943,6 +1944,37 @@ func configureSettings() {
 			printServerSpecs(getServerSpecs())
 
 		case 12:
+			rep := buildOptimizationReport()
+			printOptimizationReport(rep)
+			if rep.PendingCount > 0 {
+				ans := strings.ToLower(strings.TrimSpace(readLine("Apply available optimizations now? (y/n): ")))
+				if ans == "y" || ans == "yes" {
+					applied := applyServerOptimizations()
+					printOptimizationReport(applied)
+					if runtime.GOOS == "linux" && isRootUser() {
+						pAns := strings.ToLower(strings.TrimSpace(readLine("Persist kernel tuning across reboots (/etc/sysctl.d/99-ddos-tool.conf)? (y/n): ")))
+						if pAns == "y" || pAns == "yes" {
+							if msg, err := persistLinuxOptimizations(); err != nil {
+								errorMsg(err.Error())
+							} else {
+								success(msg)
+							}
+						}
+					}
+				}
+			}
+			if runtime.GOOS == "linux" && (Exists(linuxSysctlPersistPath) || Exists(linuxOptBackupPath)) {
+				rAns := strings.ToLower(strings.TrimSpace(readLine("Rollback persisted kernel optimizations? (y/n): ")))
+				if rAns == "y" || rAns == "yes" {
+					if msg, err := rollbackServerOptimizations(); err != nil {
+						errorMsg(err.Error())
+					} else {
+						success(msg)
+					}
+				}
+			}
+
+		case 13:
 			config = Config{
 				AttackTimeout:      60,
 				MultiThreadEnabled: false,
@@ -1965,7 +1997,7 @@ func configureSettings() {
 			saveConfig(activeConfigPath)
 			success("Default config restored")
 
-		case 13:
+		case 14:
 			return
 		}
 	}

@@ -489,6 +489,9 @@ func startTestContext(target, method string, durationSec int) (context.Context, 
 	if durationSec <= 0 {
 		durationSec = 1
 	}
+	if getWorkerCount() > 1 {
+		_, _, _ = raiseProcessFDLimit(65535)
+	}
 	resetLiveMetrics(target, method)
 	setStopped(false)
 	atomic.StoreInt32(&activeTestRunning, 1)

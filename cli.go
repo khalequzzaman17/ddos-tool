@@ -36,6 +36,10 @@ func parseAndRunCLI() bool {
 	duration := fs.Int("duration", 10, "Test duration in seconds")
 	threads := fs.Int("threads", 0, "Worker thread count (overrides config)")
 	serverSpecsFlag := fs.Bool("server-specs", false, "Display source server hardware, NIC, kernel, and thread capacity")
+	optimizeFlag := fs.Bool("optimize", false, "Inspect current vs recommended kernel, swap, and server optimizations")
+	optimizeApplyFlag := fs.Bool("optimize-apply", false, "Apply available process/kernel/swap optimizations for this server")
+	optimizePersistFlag := fs.Bool("optimize-persist", false, "Persist Linux kernel optimizations across reboots (/etc/sysctl.d/99-ddos-tool.conf)")
+	optimizeRollbackFlag := fs.Bool("optimize-rollback", false, "Rollback persisted Linux kernel optimizations using saved backup")
 	packetSize := fs.Int("packet-size", 1024, "Packet size in bytes")
 	rps := fs.Int("rps", -1, "Rate limit in requests/packets per second (0 = unlimited, -1 = use config)")
 	ramp := fs.Int("ramp", -1, "Ramp-up duration in seconds (0 = none, -1 = use config)")
@@ -152,8 +156,46 @@ func parseAndRunCLI() bool {
 	}
 
 	// If no action flags were provided, fall back to interactive menu
-	if *target == "" && *cidr == "" && *method == "" && *targetsFile == "" && !*serverSpecsFlag && !(*proxyCheck && (*proxyFile != "" || *proxyURL != "")) {
+	if *target == "" && *cidr == "" && *method == "" && *targetsFile == "" && !*serverSpecsFlag && !*optimizeFlag && !*optimizeApplyFlag && !*optimizePersistFlag && !*optimizeRollbackFlag && !(*proxyCheck && (*proxyFile != "" || *proxyURL != "")) {
 		return false
+	}
+
+	if *optimizeRollbackFlag {
+		msg, err := rollbackServerOptimizations()
+		if err != nil {
+			errorMsg(err.Error())
+			os.Exit(1)
+		}
+		success(msg)
+		if *target == "" && *cidr == "" && *method == "" && *targetsFile == "" {
+			return true
+		}
+	}
+
+	if *optimizeFlag || *optimizeApplyFlag || *optimizePersistFlag {
+		var rep OptimizationReport
+		if *optimizeApplyFlag || *optimizePersistFlag {
+			rep = applyServerOptimizations()
+		} else {
+			rep = buildOptimizationReport()
+		}
+		if *optimizePersistFlag {
+			if msg, err := persistLinuxOptimizations(); err != nil {
+				errorMsg(err.Error())
+			} else {
+				success(msg)
+			}
+		}
+		if *jsonOut {
+			if data, err := json.MarshalIndent(rep, "", "  "); err == nil {
+				fmt.Println(string(data))
+			}
+		} else {
+			printOptimizationReport(rep)
+		}
+		if *target == "" && *cidr == "" && *method == "" && *targetsFile == "" {
+			return true
+		}
 	}
 
 	if *serverSpecsFlag {
