@@ -321,9 +321,13 @@ func parseAndRunCLI() bool {
 		}
 	}
 	if *proxyCheck {
-		checkProxyHealth(*proxyCheckURL, 50, 4*time.Second)
-		if *target == "" && *cidr == "" && *method == "" {
+		alive, _ := checkProxyHealth(*proxyCheckURL, 50, 4*time.Second)
+		if *target == "" && *cidr == "" && *method == "" && *targetsFile == "" {
 			return true
+		}
+		if alive == 0 {
+			errorMsg("Aborting: -proxy-check found 0 working proxies (refusing to fall back to direct IP)")
+			os.Exit(1)
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(*scopeGuard)) {

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -118,6 +121,81 @@ func TestProjectProxyLoadingHealthAndCircuitBreaker(t *testing.T) {
 	c2, _ := getHTTPClientWithProxy()
 	if c1 == nil || c1 != c2 {
 		t.Fatal("expected cached HTTP client reuse")
+	}
+
+	// Fail-closed: when proxy mode is enabled and no working proxies remain, NEVER fall back to direct IP
+	config.ConnectIP = ""
+	var directHits int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&directHits, 1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer targetSrv.Close()
+
+	proxyList = []Proxy{{Address: "http://127.0.0.1:1", Type: "http", Working: false}}
+	useProxy = true
+	fcClient, usedP := getHTTPClientWithProxy()
+	if usedP != nil {
+		t.Fatalf("expected nil proxy when none working, got %+v", usedP)
+	}
+	if resp, err := fcClient.Get(targetSrv.URL); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected fail-closed error when proxy enabled and no working proxies")
+	}
+	if atomic.LoadInt32(&directHits) != 0 {
+		t.Fatalf("expected 0 direct hits when proxy enabled, got %d", directHits)
+	}
+
+	// SOCKS4 proxy transport & health check
+	socksLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socksLn.Close()
+	go func() {
+		for {
+			c, aerr := socksLn.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				var hdr [8]byte
+				if _, rerr := io.ReadFull(conn, hdr[:]); rerr != nil {
+					return
+				}
+				if hdr[0] != 0x04 || hdr[1] != 0x01 {
+					return
+				}
+				// Read null-terminated userID
+				b := make([]byte, 1)
+				for {
+					if _, rerr := conn.Read(b); rerr != nil || b[0] == 0x00 {
+						break
+					}
+				}
+				dstPort := int(hdr[2])<<8 | int(hdr[3])
+				dstIP := net.IPv4(hdr[4], hdr[5], hdr[6], hdr[7]).String()
+				upstream, derr := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", dstIP, dstPort), 2*time.Second)
+				if derr != nil {
+					_, _ = conn.Write([]byte{0x00, 0x5b, 0, 0, 0, 0, 0, 0})
+					return
+				}
+				defer upstream.Close()
+				_, _ = conn.Write([]byte{0x00, 0x5a, 0, 0, 0, 0, 0, 0})
+				done := make(chan struct{}, 2)
+				go func() { _, _ = io.Copy(upstream, conn); done <- struct{}{} }()
+				go func() { _, _ = io.Copy(conn, upstream); done <- struct{}{} }()
+				<-done
+			}(c)
+		}
+	}()
+
+	proxyList = []Proxy{{Address: "socks4://" + socksLn.Addr().String(), Type: "socks4", Working: true}}
+	useProxy = true
+	alive, total = checkProxyHealth(targetSrv.URL, 2, 2*time.Second)
+	if total != 1 || alive != 1 || !useProxy {
+		t.Fatalf("expected 1/1 alive for socks4 proxy, got %d/%d (useProxy=%t)", alive, total, useProxy)
 	}
 }
 

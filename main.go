@@ -943,7 +943,7 @@ func httpFlood(urlStr string, duration int) {
 		workerCount = 1
 	}
 	sharedClient := getHTTPClient()
-	useProxyPool := hasActiveProxies()
+	useProxyPool := isProxyEnabled()
 	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
 		go func() {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,9 +24,88 @@ import (
 const maxProxyConsecutiveFails = 3
 
 var (
-	proxyClientCache = make(map[string]*http.Client)
-	proxyClientMu    sync.Mutex
+	proxyClientCache      = make(map[string]*http.Client)
+	proxyClientMu         sync.Mutex
+	failClosedProxyClient = &http.Client{
+		Transport: failClosedTransport{err: errors.New("proxy enabled but no working proxies available")},
+		Timeout:   6 * time.Second,
+	}
 )
+
+type failClosedTransport struct {
+	err error
+}
+
+func (f failClosedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
+
+// dialSOCKS4 establishes a TCP connection to targetAddr through a SOCKS4 or SOCKS4a proxy.
+func dialSOCKS4(ctx context.Context, dialer *net.Dialer, proxyURL *url.URL, targetAddr string) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		return nil, fmt.Errorf("socks4 invalid target address %q: %w", targetAddr, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("socks4 invalid target port %q", portStr)
+	}
+
+	conn, err := dialer.DialContext(ctx, "tcp", proxyURL.Host)
+	if err != nil {
+		return nil, err
+	}
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	}
+
+	ip := net.ParseIP(host).To4()
+	if ip == nil && strings.ToLower(proxyURL.Scheme) != "socks4a" {
+		if ips, lerr := net.DefaultResolver.LookupIP(ctx, "ip4", host); lerr == nil && len(ips) > 0 {
+			ip = ips[0].To4()
+		}
+	}
+
+	var userID string
+	if proxyURL.User != nil {
+		userID = proxyURL.User.Username()
+	}
+
+	req := make([]byte, 0, 9+len(userID)+len(host)+1)
+	req = append(req, 0x04, 0x01, byte(port>>8), byte(port))
+	if ip != nil {
+		req = append(req, ip[0], ip[1], ip[2], ip[3])
+		req = append(req, userID...)
+		req = append(req, 0x00)
+	} else {
+		req = append(req, 0x00, 0x00, 0x00, 0x01)
+		req = append(req, userID...)
+		req = append(req, 0x00)
+		req = append(req, host...)
+		req = append(req, 0x00)
+	}
+
+	if _, err := conn.Write(req); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+
+	var resp [8]byte
+	if _, err := io.ReadFull(conn, resp[:]); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if resp[1] != 0x5a {
+		_ = conn.Close()
+		return nil, fmt.Errorf("socks4 proxy rejected connection (code 0x%02x)", resp[1])
+	}
+
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}
 
 func buildHTTPTransport(proxyURL *url.URL, connectIP string, maxConnsPerHost int) *http.Transport {
 	dialer := &net.Dialer{
@@ -42,7 +123,22 @@ func buildHTTPTransport(proxyURL *url.URL, connectIP string, maxConnsPerHost int
 		t.MaxIdleConnsPerHost = maxConnsPerHost
 	}
 	if proxyURL != nil {
-		t.Proxy = http.ProxyURL(proxyURL)
+		scheme := strings.ToLower(proxyURL.Scheme)
+		switch scheme {
+		case "socks4", "socks4a":
+			pURL := *proxyURL
+			t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return dialSOCKS4(ctx, dialer, &pURL, addr)
+			}
+		case "http", "https", "socks5", "socks5h":
+			t.Proxy = http.ProxyURL(proxyURL)
+			t.DialContext = dialer.DialContext
+		default:
+			t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return nil, fmt.Errorf("unsupported proxy scheme %q", scheme)
+			}
+		}
+		return t
 	}
 	if connectIP != "" {
 		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -112,29 +208,48 @@ func updateProxyList(protocol string) error {
 		return err
 	}
 
-	proxyMutex.Lock()
-	defer proxyMutex.Unlock()
-
-	proxyList = make([]Proxy, 0, len(proxies))
+	parsedList := make([]Proxy, 0, len(proxies))
 	for _, p := range proxies {
-		proxy := Proxy{
-			Address: p,
-			Type:    protocol,
-			Working: true,
+		candidate := p
+		if !strings.Contains(candidate, "://") {
+			if protocol == "socks4" || protocol == "socks5" || protocol == "http" || protocol == "https" {
+				candidate = protocol + "://" + candidate
+			}
 		}
-		if protocol == "socks4" || protocol == "socks5" {
-			proxy.Address = protocol + "://" + p
-		} else if !strings.Contains(p, "://") {
-			proxy.Address = "http://" + p
+		parsed, ok := parseProxyLine(candidate)
+		if !ok {
+			continue
 		}
-		proxyList = append(proxyList, proxy)
+		parsedList = append(parsedList, parsed)
+	}
+	if len(parsedList) == 0 {
+		return fmt.Errorf("no valid proxies found in Proxifly list (type: %s)", protocol)
 	}
 
+	proxyMutex.Lock()
+	proxyList = parsedList
 	lastUpdate = time.Now()
 	useProxy = true
-	success(fmt.Sprintf("Loaded %d proxies (type: %s)", len(proxyList), protocol))
-	addResult(fmt.Sprintf("Loaded %d proxies (type: %s)", len(proxyList), protocol))
+	count := len(proxyList)
+	proxyMutex.Unlock()
+
+	proxyClientMu.Lock()
+	for _, c := range proxyClientCache {
+		c.CloseIdleConnections()
+	}
+	proxyClientCache = make(map[string]*http.Client)
+	proxyClientMu.Unlock()
+
+	success(fmt.Sprintf("Loaded %d proxies (type: %s)", count, protocol))
+	addResult(fmt.Sprintf("Loaded %d proxies (type: %s)", count, protocol))
 	return nil
+}
+
+// isProxyEnabled safely checks whether proxy mode is enabled.
+func isProxyEnabled() bool {
+	proxyMutex.Lock()
+	defer proxyMutex.Unlock()
+	return useProxy
 }
 
 // hasActiveProxies safely checks whether proxy mode is enabled and at least one proxy is loaded.
@@ -185,36 +300,49 @@ func recordProxyResult(p *Proxy, ok bool) {
 }
 
 // getHTTPClientWithProxy builds or reuses a cached high-concurrency HTTP client and returns the chosen proxy (if any).
+// When proxy mode is enabled and no working proxy is available, it fails closed rather than falling back to direct IP.
 func getHTTPClientWithProxy() (*http.Client, *Proxy) {
 	connectIP := strings.TrimSpace(config.ConnectIP)
-	var chosen *Proxy
-	if useProxy && len(proxyList) > 0 {
-		if proxy := getNextProxy(); proxy != nil {
+	if isProxyEnabled() {
+		proxyMutex.Lock()
+		attempts := len(proxyList)
+		proxyMutex.Unlock()
+
+		for i := 0; i < attempts; i++ {
+			proxy := getNextProxy()
+			if proxy == nil {
+				break
+			}
 			proxyMutex.Lock()
 			addr := proxy.Address
 			user := proxy.Username
 			pass := proxy.Password
 			proxyMutex.Unlock()
 
-			if proxyURL, err := url.Parse(addr); err == nil {
-				if user != "" && pass != "" {
-					proxyURL.User = url.UserPassword(user, pass)
-				}
-				cacheKey := proxyURL.String() + "|ip=" + connectIP
-				proxyClientMu.Lock()
-				cached, ok := proxyClientCache[cacheKey]
-				if !ok {
-					cached = &http.Client{
-						Transport: buildHTTPTransport(proxyURL, connectIP, 0),
-						Timeout:   6 * time.Second,
-					}
-					proxyClientCache[cacheKey] = cached
-				}
-				proxyClientMu.Unlock()
-				return cached, proxy
+			proxyURL, err := url.Parse(addr)
+			if err != nil || proxyURL.Host == "" {
+				proxyMutex.Lock()
+				proxy.Working = false
+				proxyMutex.Unlock()
+				continue
 			}
-			chosen = proxy
+			if user != "" && pass != "" {
+				proxyURL.User = url.UserPassword(user, pass)
+			}
+			cacheKey := proxyURL.String() + "|ip=" + connectIP
+			proxyClientMu.Lock()
+			cached, ok := proxyClientCache[cacheKey]
+			if !ok {
+				cached = &http.Client{
+					Transport: buildHTTPTransport(proxyURL, connectIP, 0),
+					Timeout:   6 * time.Second,
+				}
+				proxyClientCache[cacheKey] = cached
+			}
+			proxyClientMu.Unlock()
+			return cached, proxy
 		}
+		return failClosedProxyClient, nil
 	}
 
 	cacheKey := "direct|ip=" + connectIP
@@ -228,7 +356,7 @@ func getHTTPClientWithProxy() (*http.Client, *Proxy) {
 		proxyClientCache[cacheKey] = cached
 	}
 	proxyClientMu.Unlock()
-	return cached, chosen
+	return cached, nil
 }
 
 // getHTTPClient returns a high-concurrency HTTP client (with optional proxy).
@@ -247,10 +375,8 @@ func testProxy(proxy Proxy) bool {
 		proxyURL.User = url.UserPassword(proxy.Username, proxy.Password)
 	}
 	client := &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxyURL),
-		},
+		Timeout:   5 * time.Second,
+		Transport: buildHTTPTransport(proxyURL, "", 0),
 	}
 
 	start := time.Now()
@@ -313,12 +439,11 @@ func checkProxyHealth(checkURL string, workers int, timeout time.Duration) (int,
 			if p.Username != "" && p.Password != "" {
 				proxyURL.User = url.UserPassword(p.Username, p.Password)
 			}
+			tr := buildHTTPTransport(proxyURL, "", 0)
+			tr.DisableKeepAlives = true
 			client := &http.Client{
-				Timeout: timeout,
-				Transport: &http.Transport{
-					Proxy:             http.ProxyURL(proxyURL),
-					DisableKeepAlives: true,
-				},
+				Timeout:   timeout,
+				Transport: tr,
 			}
 			start := time.Now()
 			resp, err := client.Get(checkURL)

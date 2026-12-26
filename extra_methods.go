@@ -306,7 +306,7 @@ func grpcLoadTest(urlStr string, duration int) {
 		Timeout:   6 * time.Second,
 		Transport: buildHTTPTransport(nil, strings.TrimSpace(config.ConnectIP), 4),
 	}
-	useProxyPool := hasActiveProxies()
+	useProxyPool := isProxyEnabled()
 
 	workerCount := config.ThreadCount
 	if workerCount <= 0 {
@@ -617,7 +617,7 @@ func httpRangeLoadTest(urlStr string, duration int) {
 		Timeout:   6 * time.Second,
 		Transport: buildHTTPTransport(nil, strings.TrimSpace(config.ConnectIP), 0),
 	}
-	useProxyPool := hasActiveProxies()
+	useProxyPool := isProxyEnabled()
 
 	workerCount := config.ThreadCount
 	if workerCount <= 0 {

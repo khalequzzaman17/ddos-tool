@@ -411,7 +411,7 @@ func http2StreamLoadTest(urlStr string, duration int) {
 		Timeout:   6 * time.Second,
 		Transport: buildHTTPTransport(nil, strings.TrimSpace(config.ConnectIP), 4),
 	}
-	useProxyPool := hasActiveProxies()
+	useProxyPool := isProxyEnabled()
 
 	httpMethod := strings.ToUpper(strings.TrimSpace(config.HTTPMethod))
 	if httpMethod != http.MethodGet && httpMethod != http.MethodHead && httpMethod != http.MethodPost && httpMethod != http.MethodPut && httpMethod != http.MethodPatch {
