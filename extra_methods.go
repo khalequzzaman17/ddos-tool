@@ -40,7 +40,7 @@ func tlsHandshakeLoadTest(target string, port int, duration int) {
 	defer cancel()
 	rl := NewRateLimiter(config.RateLimitRPS, config.RampUpSeconds)
 
-	workerCount := config.ThreadCount
+	workerCount := getWorkerCount()
 	if workerCount <= 0 {
 		workerCount = 10
 	}
@@ -120,7 +120,7 @@ func slowHTTPLoadTest(urlStr string, duration int) {
 	ctx, cancel := startTestContext(urlStr, "slow-http", duration)
 	defer cancel()
 
-	workerCount := config.ThreadCount
+	workerCount := getWorkerCount()
 	if workerCount <= 0 {
 		workerCount = 50
 	}
@@ -242,7 +242,7 @@ func quicInitialLoadTest(target string, port int, duration int) {
 	defer cancel()
 	rl := NewRateLimiter(config.RateLimitRPS, config.RampUpSeconds)
 
-	workerCount := config.ThreadCount
+	workerCount := getWorkerCount()
 	if workerCount <= 0 {
 		workerCount = 10
 	}
@@ -308,7 +308,7 @@ func grpcLoadTest(urlStr string, duration int) {
 	}
 	useProxyPool := isProxyEnabled()
 
-	workerCount := config.ThreadCount
+	workerCount := getWorkerCount()
 	if workerCount <= 0 {
 		workerCount = 10
 	}
@@ -524,7 +524,7 @@ func slowReadLoadTest(urlStr string, duration int) {
 	ctx, cancel := startTestContext(urlStr, "slow-read", duration)
 	defer cancel()
 
-	workerCount := config.ThreadCount
+	workerCount := getWorkerCount()
 	if workerCount <= 0 {
 		workerCount = 50
 	}
@@ -619,7 +619,7 @@ func httpRangeLoadTest(urlStr string, duration int) {
 	}
 	useProxyPool := isProxyEnabled()
 
-	workerCount := config.ThreadCount
+	workerCount := getWorkerCount()
 	if workerCount <= 0 {
 		workerCount = 10
 	}
@@ -778,7 +778,7 @@ func smtpLoadTest(target string, port int, duration int) {
 	defer cancel()
 	rl := NewRateLimiter(config.RateLimitRPS, config.RampUpSeconds)
 
-	workerCount := config.ThreadCount
+	workerCount := getWorkerCount()
 	if workerCount <= 0 {
 		workerCount = 10
 	}
@@ -842,7 +842,7 @@ func sshKexLoadTest(target string, port int, duration int) {
 	defer cancel()
 	rl := NewRateLimiter(config.RateLimitRPS, config.RampUpSeconds)
 
-	workerCount := config.ThreadCount
+	workerCount := getWorkerCount()
 	if workerCount <= 0 {
 		workerCount = 10
 	}
@@ -915,7 +915,7 @@ func mixedLoadTest(target string, port int, duration int, packetSize int) {
 	defer cancel()
 	rl := NewRateLimiter(config.RateLimitRPS, config.RampUpSeconds)
 
-	workersPerVector := config.ThreadCount / 3
+	workersPerVector := getWorkerCount() / 3
 	if workersPerVector < 1 {
 		workersPerVector = 1
 	}

@@ -160,7 +160,12 @@ func parseAndRunCLI() bool {
 
 	// Apply per-run overrides without mutating saved config.json
 	if *threads > 0 {
-		config.ThreadCount = *threads
+		if *threads == 1 {
+			config.MultiThreadEnabled = false
+		} else {
+			config.MultiThreadEnabled = true
+			config.ThreadCount = *threads
+		}
 	}
 	if *rps >= 0 {
 		config.RateLimitRPS = *rps
@@ -380,7 +385,7 @@ func parseAndRunCLI() bool {
 		fmt.Printf("  Method:      %s\n", m)
 		fmt.Printf("  Port:        %d\n", *port)
 		fmt.Printf("  Duration:    %ds\n", *duration)
-		fmt.Printf("  Threads:     %d\n", config.ThreadCount)
+		fmt.Printf("  Threads:     %d (multi-thread: %t)\n", getWorkerCount(), config.MultiThreadEnabled)
 		fmt.Printf("  PacketSize:  %d\n", *packetSize)
 		fmt.Printf("  RateLimit:   %d/s (Ramp-up: %ds)\n", config.RateLimitRPS, config.RampUpSeconds)
 		fmt.Printf("  HTTPProfile: %s (order: %s, agents: %v)\n",

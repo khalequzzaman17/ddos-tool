@@ -172,14 +172,10 @@ func dnsQueryLoadTest(server string, port int, queryDomain string, qtypeStr stri
 	defer cancel()
 	rl := NewRateLimiter(config.RateLimitRPS, config.RampUpSeconds)
 
+	workerCount := getWorkerCount()
 	info(fmt.Sprintf("📡 DNS Load Test started -> %s (query: %s %s, threads: %d, duration: %ds)",
-		addr, queryDomain, strings.ToUpper(qtypeStr), config.ThreadCount, duration))
+		addr, queryDomain, strings.ToUpper(qtypeStr), workerCount, duration))
 	addResult(fmt.Sprintf("DNS Load Test started: %s (%s %s)", addr, queryDomain, qtypeStr))
-
-	workerCount := config.ThreadCount
-	if workerCount <= 0 {
-		workerCount = 1
-	}
 
 	var wg sync.WaitGroup
 	var seq uint32
@@ -334,14 +330,10 @@ func webSocketLoadTest(wsURL string, duration int) {
 	defer cancel()
 	rl := NewRateLimiter(config.RateLimitRPS, config.RampUpSeconds)
 
+	workerCount := getWorkerCount()
 	info(fmt.Sprintf("🔌 WebSocket Load Test started -> %s (threads: %d, duration: %ds)",
-		wsURL, config.ThreadCount, duration))
+		wsURL, workerCount, duration))
 	addResult(fmt.Sprintf("WebSocket Load Test started: %s", wsURL))
-
-	workerCount := config.ThreadCount
-	if workerCount <= 0 {
-		workerCount = 1
-	}
 
 	var wg sync.WaitGroup
 	var seq int64
@@ -418,14 +410,10 @@ func http2StreamLoadTest(urlStr string, duration int) {
 		httpMethod = http.MethodGet
 	}
 
+	workerCount := getWorkerCount()
 	info(fmt.Sprintf("⚡ HTTP/2 Multiplexed Stream Test started -> %s (method: %s, streams/workers: %d, proxies: %d, duration: %ds)",
-		urlStr, httpMethod, config.ThreadCount, len(proxyList), duration))
+		urlStr, httpMethod, workerCount, len(proxyList), duration))
 	addResult(fmt.Sprintf("HTTP/2 Stream Test started: %s", urlStr))
-
-	workerCount := config.ThreadCount
-	if workerCount <= 0 {
-		workerCount = 1
-	}
 
 	var wg sync.WaitGroup
 	var seq int64

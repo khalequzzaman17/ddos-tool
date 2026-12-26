@@ -477,3 +477,64 @@ func TestProjectLoadRunAndExtraMethods(t *testing.T) {
 		t.Fatal("expected non-zero ICMP checksum")
 	}
 }
+
+func TestProjectMultiThreadUDPFlood(t *testing.T) {
+	orig := config
+	defer func() { config = orig }()
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	var received int64
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, _, rerr := pc.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			if n > 0 {
+				atomic.AddInt64(&received, 1)
+			}
+		}
+	}()
+
+	udpAddr := pc.LocalAddr().(*net.UDPAddr)
+	config = Config{
+		MultiThreadEnabled: true,
+		ThreadCount:        4,
+		RateLimitRPS:       100,
+	}
+	udpPlainFlood("127.0.0.1", udpAddr.Port, 1, 64)
+	if atomic.LoadInt64(&received) == 0 {
+		t.Fatal("expected multi-threaded udpPlainFlood to deliver packets")
+	}
+
+	// Verify default single-thread and multi-thread config persistence
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := loadConfig(cfgPath); err != nil {
+		t.Fatalf("loadConfig default failed: %v", err)
+	}
+	if config.MultiThreadEnabled {
+		t.Fatal("expected MultiThreadEnabled=false by default")
+	}
+	if got := getWorkerCount(); got != 1 {
+		t.Fatalf("expected getWorkerCount()=1 when single-thread default, got %d", got)
+	}
+
+	config.MultiThreadEnabled = true
+	config.ThreadCount = 16
+	if err := saveConfig(cfgPath); err != nil {
+		t.Fatalf("saveConfig failed: %v", err)
+	}
+	config = Config{}
+	if err := loadConfig(cfgPath); err != nil {
+		t.Fatalf("loadConfig reload failed: %v", err)
+	}
+	if !config.MultiThreadEnabled || config.ThreadCount != 16 || getWorkerCount() != 16 {
+		t.Fatalf("expected MultiThreadEnabled=true and ThreadCount=16 after reload, got %+v (workers=%d)", config, getWorkerCount())
+	}
+}
