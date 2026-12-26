@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // NICInfo describes a local network interface and its detected capacity.
@@ -113,29 +115,40 @@ func detectRAMMB() (totalMB int64, availMB int64) {
 	return totalMB, availMB
 }
 
+func hasRoutableIP(addrs []net.Addr) bool {
+	for _, a := range addrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() {
+			return true
+		}
+	}
+	return false
+}
+
 func detectNICs() []NICInfo {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	var out []NICInfo
+	var primary, fallback []NICInfo
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		up := iface.Flags&net.FlagUp != 0
-		if !up {
+		if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 {
 			continue
 		}
 		info := NICInfo{
 			Name: iface.Name,
-			Up:   up,
+			Up:   true,
 			MTU:  iface.MTU,
 		}
-		if addrs, err := iface.Addrs(); err == nil {
-			for _, a := range addrs {
-				info.Addresses = append(info.Addresses, a.String())
-			}
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			info.Addresses = append(info.Addresses, a.String())
 		}
 		if runtime.GOOS == "linux" {
 			if raw, err := os.ReadFile(fmt.Sprintf("/sys/class/net/%s/speed", iface.Name)); err == nil {
@@ -154,9 +167,52 @@ func detectNICs() []NICInfo {
 				}
 			}
 		}
-		out = append(out, info)
+		if hasRoutableIP(addrs) || info.SpeedMbps > 0 {
+			primary = append(primary, info)
+		} else if len(info.Addresses) > 0 {
+			fallback = append(fallback, info)
+		}
 	}
-	return out
+	if len(primary) > 0 {
+		return primary
+	}
+	return fallback
+}
+
+// getPrimaryNICSpeedMbps returns the highest detected NIC link speed in Mbps (0 if unknown).
+func getPrimaryNICSpeedMbps() int {
+	best := 0
+	for _, nic := range detectNICs() {
+		if nic.SpeedMbps > best {
+			best = nic.SpeedMbps
+		}
+	}
+	return best
+}
+
+var (
+	socketExhaustionCount int64
+	lastSocketWarnUnix    int64
+)
+
+// checkSocketExhaustionErr detects OS-level socket/FD/port exhaustion errors and logs a rate-limited warning.
+func checkSocketExhaustionErr(err error) {
+	if err == nil {
+		return
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "too many open files") &&
+		!strings.Contains(msg, "can't assign requested address") &&
+		!strings.Contains(msg, "no buffer space available") &&
+		!strings.Contains(msg, "resource temporarily unavailable") {
+		return
+	}
+	atomic.AddInt64(&socketExhaustionCount, 1)
+	now := time.Now().Unix()
+	prev := atomic.LoadInt64(&lastSocketWarnUnix)
+	if now-prev >= 5 && atomic.CompareAndSwapInt64(&lastSocketWarnUnix, prev, now) {
+		warning(fmt.Sprintf("Kernel/socket resource limit hit (%v) — consider lowering -threads or raising ulimit -n", err))
+	}
 }
 
 func detectKernelNet() KernelNetInfo {

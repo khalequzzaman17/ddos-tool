@@ -21,7 +21,10 @@ import (
 	"time"
 )
 
-const maxProxyConsecutiveFails = 3
+const (
+	maxProxyConsecutiveFails = 3
+	proxyCooldown            = 30 * time.Second
+)
 
 var (
 	proxyClientCache      = make(map[string]*http.Client)
@@ -259,7 +262,8 @@ func hasActiveProxies() bool {
 	return useProxy && len(proxyList) > 0
 }
 
-// getNextProxy returns the next working proxy using round-robin, or nil if none are working.
+// getNextProxy returns the next working proxy using round-robin,
+// or revives a cooled-down proxy for a half-open retry if all are marked down.
 func getNextProxy() *Proxy {
 	proxyMutex.Lock()
 	defer proxyMutex.Unlock()
@@ -277,11 +281,25 @@ func getNextProxy() *Proxy {
 			return &proxyList[idx]
 		}
 	}
+
+	now := time.Now()
+	for i := 0; i < len(proxyList); i++ {
+		idx := int(atomic.AddInt32(&proxyIndex, 1)) % len(proxyList)
+		if idx < 0 {
+			idx = -idx
+		}
+		if !proxyList[idx].LastTest.IsZero() && now.Sub(proxyList[idx].LastTest) >= proxyCooldown {
+			proxyList[idx].Working = true
+			proxyList[idx].FailCount = 0
+			proxyList[idx].LastTest = now
+			return &proxyList[idx]
+		}
+	}
 	return nil
 }
 
 // recordProxyResult implements a circuit breaker: after maxProxyConsecutiveFails
-// consecutive failures, a proxy is automatically marked Working = false.
+// consecutive failures, a proxy is automatically marked Working = false with a cooldown timestamp.
 func recordProxyResult(p *Proxy, ok bool) {
 	if p == nil {
 		return
@@ -291,11 +309,13 @@ func recordProxyResult(p *Proxy, ok bool) {
 
 	if ok {
 		p.FailCount = 0
+		p.Working = true
 		return
 	}
 	p.FailCount++
 	if p.FailCount >= maxProxyConsecutiveFails && p.Working {
 		p.Working = false
+		p.LastTest = time.Now()
 	}
 }
 
@@ -776,6 +796,11 @@ func configureProxy() {
 		protocolType = types[pChoice-1]
 		if err := updateProxyList(protocolType); err != nil {
 			errorMsg(fmt.Sprintf("Failed to load proxies: %v", err))
+		} else {
+			hc := strings.ToLower(strings.TrimSpace(readLine("Run health check on loaded proxies now? (y/n): ")))
+			if hc == "y" || hc == "yes" {
+				checkProxyHealth("https://cp.cloudflare.com/generate_204", 50, 4*time.Second)
+			}
 		}
 
 	case 2:

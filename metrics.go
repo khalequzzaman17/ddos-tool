@@ -311,6 +311,13 @@ func printMetricsSummary(snap MetricsSnapshot) {
 		snap.DurationSec, snap.PacketsSent, snap.Errors, snap.Timeouts)
 	fmt.Printf("Throughput: %.2f req/pkt/s | %.2f Mbps (%.2f MB)\n",
 		snap.RPS, snap.Mbps, float64(snap.BytesSent)/1024/1024)
+	if nicMbps := getPrimaryNICSpeedMbps(); nicMbps > 0 {
+		pct := (snap.Mbps / float64(nicMbps)) * 100.0
+		fmt.Printf("NIC Utilization: %.2f%% of %d Mbps link\n", pct, nicMbps)
+	}
+	if exhausted := atomic.LoadInt64(&socketExhaustionCount); exhausted > 0 {
+		warning(fmt.Sprintf("Socket/FD exhaustion errors observed: %d (consider lowering -threads or raising ulimit -n)", exhausted))
+	}
 	if snap.Status2xx+snap.Status3xx+snap.Status4xx+snap.Status5xx > 0 {
 		fmt.Printf("HTTP Statuses: 2xx=%d  3xx=%d  4xx=%d  5xx=%d\n",
 			snap.Status2xx, snap.Status3xx, snap.Status4xx, snap.Status5xx)

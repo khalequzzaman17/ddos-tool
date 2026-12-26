@@ -479,6 +479,7 @@ func runUDPFloodWorkers(ip string, port int, duration int, packetSize int, metho
 				if perPacketDial {
 					conn, err := net.DialTimeout("udp", addr, 1*time.Second)
 					if err != nil {
+						checkSocketExhaustionErr(err)
 						recordLatency(time.Since(t0))
 						atomic.AddInt64(&attackStats.Errors, 1)
 						atomic.AddInt64(&liveMetrics.Errors, 1)
@@ -496,6 +497,7 @@ func runUDPFloodWorkers(ip string, port int, duration int, packetSize int, metho
 					_, err := sharedConn.Write(payload)
 					recordLatency(time.Since(t0))
 					if err != nil {
+						checkSocketExhaustionErr(err)
 						atomic.AddInt64(&attackStats.Errors, 1)
 						atomic.AddInt64(&liveMetrics.Errors, 1)
 						break
@@ -1019,6 +1021,7 @@ func httpFlood(urlStr string, duration int) {
 						atomic.AddInt64(&liveMetrics.Errors, 1)
 					}
 				} else if ctx.Err() == nil {
+					checkSocketExhaustionErr(err)
 					recordProxyResult(usedProxy, false)
 					atomic.AddInt64(&attackStats.Errors, 1)
 					atomic.AddInt64(&liveMetrics.Errors, 1)
@@ -1555,6 +1558,7 @@ func startAttack() {
 		config.BurstEnabled = strings.ToLower(burstInput) == "y" || strings.ToLower(burstInput) == "yes"
 
 		selectHTTPProfileMenu()
+		printPreFlightSummary()
 		httpFlood(urlStr, duration)
 		return
 	}
@@ -1578,6 +1582,7 @@ func startAttack() {
 		port := validateInt("Port (1-65535): ", 1, 65535)
 		duration := int(validateFloat("Duration (seconds): ", 1))
 		packetSize := validateInt("Packet size (bytes): ", 1, 65500)
+		printPreFlightSummary()
 		multiTargetAttack(targets, port, duration, packetSize)
 		return
 	}
@@ -1594,33 +1599,36 @@ func startAttack() {
 
 	if method == 1 || method == 5 {
 		packetSize := validateInt("Packet size (bytes, 1-65500): ", 1, 65500)
+		printPreFlightSummary()
 		if method == 1 {
 			udpPlainFlood(ip, port, duration, packetSize)
 		} else {
 			udpSpoofFlood(ip, port, duration, packetSize)
 		}
 	} else if method == 2 {
-		printColor(colorBlue, "Execution Style:\n")
-		printColor(colorBlue, "1. Single\n")
-		printColor(colorBlue, "2. Multi-threaded\n")
-		style := validateInt("Select style (1-2): ", 1, 2)
-		if style == 1 {
-			tcpSynFloodSingle(ip, port, duration)
-		} else {
-			tcpSynFloodMulti(ip, port, duration)
-		}
+		printPreFlightSummary()
+		tcpSynFloodMulti(ip, port, duration)
 	} else if method == 3 {
 		packetSize := validateInt("Packet size (bytes): ", 1, 65500)
-		printColor(colorBlue, "Execution Style:\n")
-		printColor(colorBlue, "1. Single\n")
-		printColor(colorBlue, "2. Multi-threaded\n")
-		style := validateInt("Select style (1-2): ", 1, 2)
-		if style == 1 {
-			tcpDataFloodSingle(ip, port, duration, packetSize)
-		} else {
-			tcpDataFloodMulti(ip, port, duration, packetSize)
-		}
+		printPreFlightSummary()
+		tcpDataFloodMulti(ip, port, duration, packetSize)
 	}
+}
+
+func printPreFlightSummary() {
+	threadStatus := "Single-Thread (1)"
+	if config.MultiThreadEnabled {
+		threadStatus = fmt.Sprintf("Multi-Thread (%d)", getWorkerCount())
+	}
+	proxyStatus := "Disabled (Direct IP)"
+	if isProxyEnabled() {
+		proxyMutex.Lock()
+		n := len(proxyList)
+		proxyMutex.Unlock()
+		proxyStatus = fmt.Sprintf("Enabled (%d loaded)", n)
+	}
+	info(fmt.Sprintf("Pre-Flight: Threads=%s | Proxy=%s | ScopeGuard=%t",
+		threadStatus, proxyStatus, config.ScopeGuardEnabled))
 }
 
 
