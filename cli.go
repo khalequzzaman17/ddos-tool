@@ -35,6 +35,7 @@ func parseAndRunCLI() bool {
 	method := fs.String("method", "", "Method: udp, udp-random, udp-spoof, tcp-syn, tcp-data, http, http2, http3, ws, dns, tls-handshake, slow-http, slow-read, http-range, sse, grpc, icmp, graphql, smtp, ssh-kex, mixed, scan, diag, cf-audit, subenum, stack-detect, sec-audit")
 	duration := fs.Int("duration", 10, "Test duration in seconds")
 	threads := fs.Int("threads", 0, "Worker thread count (overrides config)")
+	serverSpecsFlag := fs.Bool("server-specs", false, "Display source server hardware, NIC, kernel, and thread capacity")
 	packetSize := fs.Int("packet-size", 1024, "Packet size in bytes")
 	rps := fs.Int("rps", -1, "Rate limit in requests/packets per second (0 = unlimited, -1 = use config)")
 	ramp := fs.Int("ramp", -1, "Ramp-up duration in seconds (0 = none, -1 = use config)")
@@ -151,8 +152,22 @@ func parseAndRunCLI() bool {
 	}
 
 	// If no action flags were provided, fall back to interactive menu
-	if *target == "" && *cidr == "" && *method == "" && *targetsFile == "" && !(*proxyCheck && (*proxyFile != "" || *proxyURL != "")) {
+	if *target == "" && *cidr == "" && *method == "" && *targetsFile == "" && !*serverSpecsFlag && !(*proxyCheck && (*proxyFile != "" || *proxyURL != "")) {
 		return false
+	}
+
+	if *serverSpecsFlag {
+		specs := getServerSpecs()
+		if *jsonOut {
+			if data, err := json.MarshalIndent(specs, "", "  "); err == nil {
+				fmt.Println(string(data))
+			}
+		} else {
+			printServerSpecs(specs)
+		}
+		if *target == "" && *cidr == "" && *method == "" && *targetsFile == "" {
+			return true
+		}
 	}
 
 	activeConfigPath = *configFile
@@ -165,6 +180,12 @@ func parseAndRunCLI() bool {
 		} else {
 			config.MultiThreadEnabled = true
 			config.ThreadCount = *threads
+		}
+	}
+	if w := getWorkerCount(); w > 1 {
+		specs := getServerSpecs()
+		if w > specs.MaxSafeThreads {
+			warning(fmt.Sprintf("Requested %d threads exceeds server safe max (%d) — limiting factor: %s", w, specs.MaxSafeThreads, specs.BottleneckReason))
 		}
 	}
 	if *rps >= 0 {
@@ -385,7 +406,9 @@ func parseAndRunCLI() bool {
 		fmt.Printf("  Method:      %s\n", m)
 		fmt.Printf("  Port:        %d\n", *port)
 		fmt.Printf("  Duration:    %ds\n", *duration)
-		fmt.Printf("  Threads:     %d (multi-thread: %t)\n", getWorkerCount(), config.MultiThreadEnabled)
+		specs := getServerSpecs()
+		fmt.Printf("  Threads:     %d (multi-thread: %t, server rec/max: %d/%d)\n",
+			getWorkerCount(), config.MultiThreadEnabled, specs.RecommendedThreads, specs.MaxSafeThreads)
 		fmt.Printf("  PacketSize:  %d\n", *packetSize)
 		fmt.Printf("  RateLimit:   %d/s (Ramp-up: %ds)\n", config.RateLimitRPS, config.RampUpSeconds)
 		fmt.Printf("  HTTPProfile: %s (order: %s, agents: %v)\n",

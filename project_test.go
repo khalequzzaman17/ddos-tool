@@ -538,3 +538,25 @@ func TestProjectMultiThreadUDPFlood(t *testing.T) {
 		t.Fatalf("expected MultiThreadEnabled=true and ThreadCount=16 after reload, got %+v (workers=%d)", config, getWorkerCount())
 	}
 }
+
+func TestProjectServerSpecsAndCapacity(t *testing.T) {
+	specs := getServerSpecs()
+	if specs.CPUCores < 1 || specs.RecommendedThreads < 2 || specs.MaxSafeThreads < specs.RecommendedThreads {
+		t.Fatalf("unexpected server specs: %+v", specs)
+	}
+	if specs.ThreadArch == "" || specs.BottleneckReason == "" {
+		t.Fatalf("expected thread architecture and bottleneck reason, got %+v", specs)
+	}
+
+	// Verify FD bottleneck calculation
+	rec, maxSafe, reason := computeThreadCapacity(16, 32768, 256)
+	if maxSafe != 96 || rec != 96 || !strings.Contains(reason, "File Descriptor") {
+		t.Fatalf("expected FD bottleneck at 96, got rec=%d max=%d reason=%q", rec, maxSafe, reason)
+	}
+
+	// Verify RAM bottleneck calculation
+	rec, maxSafe, reason = computeThreadCapacity(16, 512, 65536)
+	if maxSafe != 128 || rec != 128 || !strings.Contains(reason, "RAM") {
+		t.Fatalf("expected RAM bottleneck at 128, got rec=%d max=%d reason=%q", rec, maxSafe, reason)
+	}
+}

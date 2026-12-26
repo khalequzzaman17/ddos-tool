@@ -1766,9 +1766,10 @@ func configureSettings() {
 	printColor(colorYellow, fmt.Sprintf("8. 🛡️ Scope Guard / Allowlist (current: %t)\n", config.ScopeGuardEnabled))
 	printColor(colorYellow, "9. 📁 Switch / Load Client Config File\n")
 	printColor(colorYellow, "10. 🧾 Custom Headers & Paths Settings\n")
-	printColor(colorYellow, "11. Reset to Default\n")
+	printColor(colorYellow, "11. 🖥️  Source Server Specs & Thread Capacity\n")
+	printColor(colorYellow, "12. Reset to Default\n")
 
-	choice := validateInt("Choice (1-11): ", 1, 11)
+	choice := validateInt("Choice (1-12): ", 1, 12)
 
 	switch choice {
 	case 1:
@@ -1779,7 +1780,12 @@ func configureSettings() {
 			saveConfig(activeConfigPath)
 			success("Thread mode updated: Single-Thread (1 worker)")
 		} else {
-			newThreads := validateInt("New thread count (2-100): ", 2, 100)
+			specs := getServerSpecs()
+			printServerSpecs(specs)
+			newThreads := validateInt(fmt.Sprintf("New thread count (2-%d, recommended %d): ", specs.MaxSafeThreads, specs.RecommendedThreads), 2, specs.MaxSafeThreads)
+			if newThreads > specs.RecommendedThreads {
+				warning(fmt.Sprintf("%d threads exceeds recommended (%d) — bottleneck: %s", newThreads, specs.RecommendedThreads, specs.BottleneckReason))
+			}
 			config.MultiThreadEnabled = true
 			config.ThreadCount = newThreads
 			saveConfig(activeConfigPath)
@@ -1836,6 +1842,9 @@ func configureSettings() {
 		configureHeadersAndPathsMenu()
 
 	case 11:
+		printServerSpecs(getServerSpecs())
+
+	case 12:
 		config = Config{
 			AttackTimeout:      60,
 			MultiThreadEnabled: false,
